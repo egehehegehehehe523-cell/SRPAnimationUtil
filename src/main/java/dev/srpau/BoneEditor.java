@@ -199,6 +199,47 @@ final class BoneEditor {
         preview=true;
         for(int k=0;k<3;k++)values[k].setText(String.format(Locale.ROOT,"%.4f",proposed[k]));
     }
+    private String curveNotice="";
+    private void reduceChannel(){
+        if(selected==null||clip==null){curveNotice="Select a bone";return;}
+        finishGizmo(false);
+        int ch=mode,at=frame,n=length();
+        String id=selected.base.identifier;
+        ArrayList<AnimationComponent> before=copyTrack(clip,id);
+        if(!ChannelCurves.canReduce(before,ch)){curveNotice="Linear sampled tracks only";return;}
+        if(n>1200){curveNotice="Clip exceeds 60s";return;}
+        int oldCount=KeyframeRetime.keys(before,ch).size();
+        if(oldCount<3){curveNotice="Already sparse";return;}
+        double tol=ch==0?.05:ch==1?.5:.005;
+        double[][] samples=new double[n+1][];
+        double[] base=ch==0?selected.base.position:ch==1?selected.base.rotation:selected.base.scale;
+        for(int i=0;i<=n;i++){eval(selected,i);samples[i]=channel(selected).clone();}
+        ArrayList<AnimationComponent> after=ChannelCurves.reduce(before,ch,samples,base,tol);
+        int count=KeyframeRetime.keys(after,ch).size();
+        if(count>=oldCount){refreshFields();curveNotice="No safe reduction";return;}
+        restoreTrack(clip,selected,id,after,at,ch);
+        recordTrack(clip,selected,id,before,after,at,at,ch);
+        dirty=true;curveNotice=oldCount+" > "+count+" keys";
+    }
+    private void cycleEase(){
+        if(selected==null||clip==null){curveNotice="Select a bone";return;}
+        finishGizmo(false);
+        int ch=keyChannel>=0?keyChannel:mode,b=keyTick>=0?keyTick:frame;
+        NavigableSet<Integer> keys=channelKeys(ch);
+        Integer a=keys.lower(b);
+        if(a==null||!keys.contains(b)){curveNotice="Select an end key";return;}
+        String id=selected.base.identifier;
+        ArrayList<AnimationComponent> before=copyTrack(clip,id);
+        try{
+            CurveFit.Ease old=ChannelCurves.incoming(before,ch,a,b);
+            CurveFit.Ease[] all=CurveFit.Ease.values();
+            CurveFit.Ease next=old==null?all[0]:all[(old.ordinal()+1)%all.length];
+            ArrayList<AnimationComponent> after=ChannelCurves.ease(before,ch,a,b,next);
+            restoreTrack(clip,selected,id,after,b,ch);
+            recordTrack(clip,selected,id,before,after,b,b,ch);
+            keyChannel=ch;keyTick=b;dirty=true;curveNotice=next.label;
+        }catch(IllegalArgumentException ex){curveNotice=ex.getMessage();}
+    }
     private void keyframe(){
         if(selected==null||clip==null){status="Create or select a clip first.";return;}
         try{
@@ -525,6 +566,11 @@ final class BoneEditor {
     private void drawTimeline(){
         Gui.drawRect(left,bottom,right,h,0xff202229);
         panelTitle("TIMELINE",left,bottom,right-left);
+        if(right-left>=195){
+            button(left+70,bottom+1,49,15,"Reduce",false,this::reduceChannel);
+            button(left+122,bottom+1,39,15,"Ease",false,this::cycleEase);
+            text(curveNotice,left+166,bottom+5,MUTED,right-left-170);
+        }
         int y=bottom+19,mid=(left+right)/2;
         button(mid-44,y,24,15,"|<",false,()->seek(0));
         button(mid-17,y,34,15,playing?"Pause":">",playing,this::togglePlayback);
