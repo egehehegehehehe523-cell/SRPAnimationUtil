@@ -18,6 +18,7 @@ final class StudioKeys {
         FIT("Fit viewport","F"), SAVE("Save project","LCONTROL+S"), COPY("Copy cube","LCONTROL+C"),
         CUT("Cut cube","LCONTROL+X"), PASTE("Paste cube","LCONTROL+V"),
         DELETE("Delete cube / clip","DELETE"), DUPLICATE("Duplicate cube / clip","LCONTROL+D"),
+        PROJECTS("Projects","LCONTROL+TAB"), NEW_PROJECT("New project","LCONTROL+N"), OPEN_PROJECT("Open project","LCONTROL+O"), SAVE_AS("Save as","LCONTROL+LSHIFT+S"), EXPORT("Export project",""),
         EXIT("Back / cancel","ESCAPE"), REDUCE("Reduce channel",""), REDUCE_ALL("Reduce clip",""),
         EASE("Cycle easing",""), SHORTCUTS("Shortcut settings",""), NEW_CUBE("New cube",""), NEW_BONE("New bone","");
         final String label,defaults;
@@ -29,7 +30,9 @@ final class StudioKeys {
     private boolean fired;
     private static boolean modifier(int k){return k==Keyboard.KEY_LCONTROL||k==Keyboard.KEY_LSHIFT||k==Keyboard.KEY_LMENU||k==Keyboard.KEY_LMETA||k==Keyboard.KEY_RMETA;}
     StudioKeys(File root){
-        file=new File(root,"config/srpau-shortcuts.properties");reset();
+        file=new File(root,"config/srpau-shortcuts.properties");reload();
+    }
+    void reload(){reset();
         Properties p=new Properties();
         try(InputStream in=new FileInputStream(file)){p.load(in);for(Action a:Action.values())if(p.containsKey(a.name()))map.put(a,parse(p.getProperty(a.name())));}catch(IOException ignored){}
     }

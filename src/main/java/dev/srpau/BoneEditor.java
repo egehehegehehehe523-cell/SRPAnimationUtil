@@ -27,6 +27,10 @@ final class BoneEditor {
     final GuiWorkspace workspace;
     private final ProjectInfo project;
     private final String projectId;
+    private String baselineJson;
+    private long baselineTexture;
+    private boolean projectsPanel;
+    private int projectScroll;
     private final Minecraft mc=Minecraft.getMinecraft();
     private final FontRenderer font=mc.fontRenderer;
     private final List<Node> roots=new ArrayList<>(),bones=new ArrayList<>();
@@ -144,7 +148,7 @@ final class BoneEditor {
         boolean contains(int a,int b){return a>=x&&a<x+w&&b>=y&&b<y+h;}
     }
     BoneEditor(GuiWorkspace workspace,ProjectInfo original){
-        this.workspace=workspace;projectId=original.identifier;
+        this.workspace=workspace;projectId=original.identifier;baselineJson=original.getAsJson();baselineTexture=textureFingerprint(original.bufferedTexture);
         project=new Gson().fromJson(original.getAsJson(),ProjectInfo.class);
         project.identifier=projectId;project.bufferedTexture=original.bufferedTexture==null?null:StudioPaint.copy(original.bufferedTexture,original.bufferedTexture.getWidth(),original.bufferedTexture.getHeight());
         if(AdventurerBends.upgrade(project)){
@@ -566,13 +570,7 @@ final class BoneEditor {
         status="Moved "+modeName()+" key "+source+" to "+dest+".";
     }
     void dispose(){if(upgradedTexture!=null){upgradedTexture.deleteGlTexture();upgradedTexture=null;}}
-    private void apply(){
-        if(!dirty){BoneEditorEvents.close();return;}
-        ProjectInfo current=workspace.getOpenProject();
-        if(current==null||!projectId.equals(current.identifier)){status="Original project changed; cancel instead.";return;}
-        Tabula.proxy.tickHandlerClient.mainframe.overrideProject(projectId,project.getAsJson(),project.bufferedTexture);
-        BoneEditorEvents.close();
-    }
+    private void apply(){finishPaint();if(commitProject())BoneEditorEvents.close();}
     private void button(int x,int y,int width,int height,String text,boolean on,Runnable action){
         Gui.drawRect(x,y,x+width,y+height,on?0xff365879:EDGE);
         Gui.drawRect(x+1,y+1,x+width-1,y+height-1,on?0xff34577a:0xff353c47);
@@ -937,22 +935,54 @@ final class BoneEditor {
     }
     private void openShortcuts(){finishGizmo(false);finishPaint();playing=false;shortcutPanel=true;captureShortcut=null;shortcuts.clear();name.setFocused(false);colorField.setFocused(false);for(GuiTextField f:values)f.setFocused(false);}
     private void nativeAction(int id){
-        finishPaint();if(!commitProject())return;
-        BoneEditorEvents.close();
-        me.ichun.mods.tabula.client.gui.window.WindowTopDock dock=new me.ichun.mods.tabula.client.gui.window.WindowTopDock(workspace,workspace.width,20);
-        for(me.ichun.mods.ichunutil.client.gui.window.element.Element e:dock.elements)if(e.id==id){dock.elementTriggered(e);break;}
+        finishPaint();if(!commitProject())return;menuPanel=false;projectsPanel=false;
+        if(id==0||id==1||id==5)workspace.openNextNewProject=true;
+        BoneEditorEvents.suspend(workspace,()->{
+            me.ichun.mods.tabula.client.gui.window.WindowTopDock dock=new me.ichun.mods.tabula.client.gui.window.WindowTopDock(workspace,workspace.width,20);
+            for(me.ichun.mods.ichunutil.client.gui.window.element.Element e:dock.elements)if(e.id==id){dock.elementTriggered(e);break;}
+        },id!=14);
     }
+    private static long textureFingerprint(java.awt.image.BufferedImage im){
+        if(im==null)return 0;java.util.zip.CRC32 crc=new java.util.zip.CRC32();
+        int[] row=new int[im.getWidth()];for(int y=0;y<im.getHeight();y++){im.getRGB(0,y,im.getWidth(),1,row,0,im.getWidth());for(int v:row){crc.update(v);crc.update(v>>>8);crc.update(v>>>16);crc.update(v>>>24);}}
+        return crc.getValue()^((long)im.getWidth()<<48)^((long)im.getHeight()<<32);
+    }
+    boolean matchesBaseline(ProjectInfo current){
+        return current!=null&&projectId.equals(current.identifier)&&baselineJson.equals(current.getAsJson())&&baselineTexture==textureFingerprint(current.bufferedTexture);
+    }
+    void resume(){leftDown=Mouse.isButtonDown(0);rightDown=Mouse.isButtonDown(1);shortcuts.reload();shortcuts.clear();menuPanel=false;projectsPanel=false;playing=false;}
     private boolean commitProject(){
         if(!dirty)return true;ProjectInfo current=workspace.getOpenProject();
-        if(current==null||!projectId.equals(current.identifier)){status="Original project changed";return false;}
-        Tabula.proxy.tickHandlerClient.mainframe.overrideProject(projectId,project.getAsJson(),project.bufferedTexture);dirty=false;return true;
+        if(!matchesBaseline(current)){status="Original project changed; reload to avoid overwriting";return false;}
+        Tabula.proxy.tickHandlerClient.mainframe.overrideProject(projectId,project.getAsJson(),project.bufferedTexture);
+        ProjectInfo updated=workspace.getOpenProject();if(updated!=null&&projectId.equals(updated.identifier)){baselineJson=updated.getAsJson();baselineTexture=textureFingerprint(updated.bufferedTexture);}
+        else{baselineJson=project.getAsJson();baselineTexture=textureFingerprint(project.bufferedTexture);}
+        dirty=false;return true;
     }
+    private void openProjects(){finishGizmo(false);finishPaint();playing=false;projectsPanel=true;menuPanel=false;}
+    private void drawProjects(int mx,int my){
+        Gui.drawRect(0,0,w,h,BG);text("PROJECTS",10,10,ACCENT,w-20);
+        button(w-65,4,60,17,"Back",false,()->projectsPanel=false);
+        button(8,27,52,16,"New",false,()->nativeAction(0));button(63,27,52,16,"Open",false,()->nativeAction(1));button(118,27,75,16,"Import MC",false,()->nativeAction(5));
+        List<ProjectInfo> all=workspace.projectManager.projects;int rows=Math.max(1,(h-65)/20);
+        projectScroll=Math.max(0,Math.min(projectScroll,Math.max(0,all.size()-rows)));
+        for(int i=projectScroll;i<all.size()&&i<projectScroll+rows;i++){
+            ProjectInfo nativeProject=all.get(i);int row=49+(i-projectScroll)*20;final int index=i;
+            boolean current=projectId.equals(nativeProject.identifier);
+            button(8,row,Math.max(30,w-113),18,(current&&dirty?"* ":"")+nativeProject.modelName,current,()->{if(current){projectsPanel=false;return;}if(commitProject())BoneEditorEvents.switchProject(workspace,index);});
+            button(w-100,row,42,18,"Save",false,()->{if(!commitProject())return;if(!current)workspace.projectManager.changeProject(index);BoneEditorEvents.suspend(workspace,()->workspace.save(false),true);});
+            button(w-54,row,46,18,"Close",false,()->{if(!commitProject())return;BoneEditorEvents.suspend(workspace,()->{for(ProjectInfo q:new ArrayList<>(workspace.projectManager.projects))if(q.identifier.equals(nativeProject.identifier)){workspace.closeProject(q);break;}},true);});
+        }
+        int wheel=Mouse.getDWheel();if(wheel!=0)projectScroll-=Integer.signum(wheel)*3;
+        boolean l=Mouse.isButtonDown(0);if(l&&!leftDown)for(Control c:controls)if(c.contains(mx,my)){c.action.run();break;}leftDown=l;
+    }
+
     private void drawMenu(int mx,int my){
         Gui.drawRect(0,0,w,h,BG);text("PROJECT / TABULA ACTIONS",10,9,ACCENT,w-20);button(w-65,4,60,17,"Back",false,()->menuPanel=false);
-        String[] names={"New","Open","Save","Save as","Project properties","Import project","Import Minecraft","Export","Ghost model","Auto UV layout","Theme","Settings","Credits","Working directory","Exit"};
-        int[] ids={0,1,2,3,9,4,5,6,23,22,18,19,8,-2,14};
+        String[] names={"Projects","New","Open","Save","Save as","Project properties","Import project","Import Minecraft","Export","Ghost model","Auto UV layout","Theme","Settings","Credits","Working directory","Exit"};
+        int[] ids={-100,0,1,2,3,9,4,5,6,23,22,18,19,8,-2,14};
         int columns=Math.max(2,w/105),cw=(w-12)/columns;
-        for(int i=0;i<names.length;i++){final int id=ids[i];button(6+(i%columns)*cw,28+(i/columns)*21,cw-4,18,names[i],false,()->nativeAction(id));}
+        for(int i=0;i<names.length;i++){final int id=ids[i];button(6+(i%columns)*cw,28+(i/columns)*21,cw-4,18,names[i],false,()->{if(id==-100)openProjects();else nativeAction(id);});}
         boolean l=Mouse.isButtonDown(0);if(l&&!leftDown)for(Control c:controls)if(c.contains(mx,my)){c.action.run();break;}leftDown=l;
     }
     private void panelTitle(String title,int x,int y,int width){
@@ -963,6 +993,7 @@ final class BoneEditor {
         left=Math.min(200,Math.max(116,w*23/100));right=w-Math.min(175,Math.max(110,w/5));
         bottom=Math.max(top+85,h-Math.max(110,h*34/100));
         controls.clear();hits.clear();paintFaces.clear();keyMarkers.clear();gizmo=null;
+        if(projectsPanel){drawProjects(mx,my);return;}
         if(textureDialog){drawTextureDialog(mx,my);return;}
         if(shortcutPanel){drawShortcuts(mx,my);return;}
         if(menuPanel){drawMenu(mx,my);return;}
@@ -972,12 +1003,13 @@ final class BoneEditor {
         Gui.drawRect(left,23,right,top,0xff262932);
         button(3,3,42,16,"File",false,()->menuPanel=true);
         button(48,3,49,16,"Binds",false,this::openShortcuts);
+        if(w>=425)button(200,3,58,16,"Projects",false,this::openProjects);
         button(w-144,3,72,16,"Apply & back",false,this::apply);
         button(w-68,3,64,16,"Cancel",false,()->{if(!dirty||status.equals("Cancel again to discard all changes."))BoneEditorEvents.close();else status="Cancel again to discard all changes.";});
         if(w>=380){
             button(112,3,39,16,"Undo",history.canUndo(),()->historyStep(false));
             button(154,3,39,16,"Redo",history.canRedo(),()->historyStep(true));
-            text(dirty?"Unsaved edits":"Native Tabula project",200,7,MUTED,Math.max(0,w-350));
+            text(dirty?"Unsaved edits":"Studio",w>=425?263:200,7,MUTED,Math.max(0,w-(w>=425?410:350)));
         }else text(dirty?"Unsaved edits":"Native Tabula project",115,7,MUTED,Math.max(0,w-265));
         if(workMode==WorkMode.MODEL)drawModelTools();else if(workMode==WorkMode.PAINT)drawPaintTools();else{
         panelTitle("ANIMATIONS",0,23,left);
@@ -1181,7 +1213,7 @@ final class BoneEditor {
                 else{shortcuts.assign(captureShortcut,chord);shortcutMessage="Saved "+captureShortcut.label;captureShortcut=null;}}
             return;
         }
-        if(menuPanel)return;
+        if(menuPanel||projectsPanel)return;
         if(pressed){
             skipShortcutRelease=name.isFocused()||colorField.isFocused();for(GuiTextField f:values)skipShortcutRelease|=f.isFocused();for(GuiTextField f:attachmentFields)skipShortcutRelease|=f.isFocused();
             if(workMode==WorkMode.PAINT&&colorField.isFocused()){if(k==Keyboard.KEY_RETURN){try{paintColor=(int)Long.parseLong(colorField.getText().replace("#",""),16);}catch(RuntimeException ignored){}colorField.setFocused(false);}else colorField.textboxKeyTyped(c,k);return;}
@@ -1206,6 +1238,7 @@ final class BoneEditor {
             case FIT:fit();break;case SAVE:nativeAction(2);break;case COPY:copyCube();break;case CUT:copyCube();deleteCube();break;case PASTE:pasteCube(true,true);break;
             case DELETE:deleteCurrent();break;case DUPLICATE:duplicate();break;case REDUCE:reduceChannel();break;case REDUCE_ALL:reduceClip();break;case EASE:cycleEase();break;
             case SHORTCUTS:openShortcuts();break;case NEW_CUBE:addCube(false);break;case NEW_BONE:addCube(true);break;
+            case PROJECTS:openProjects();break;case NEW_PROJECT:nativeAction(0);break;case OPEN_PROJECT:nativeAction(1);break;case SAVE_AS:nativeAction(3);break;case EXPORT:nativeAction(6);break;
         }
     }
     private void fit(){
