@@ -18,6 +18,8 @@ final class StudioKeys {
         FIT("Fit viewport","F"), SAVE("Save project","LCONTROL+S"), COPY("Copy selection","LCONTROL+C"),
         CUT("Cut selection","LCONTROL+X"), PASTE("Paste selection","LCONTROL+V"),
         DELETE("Delete cube / clip","DELETE"), DUPLICATE("Duplicate cube / clip","LCONTROL+D"),
+        MODEL_TOOLS("Model tools","F5"), PASTE_IN_PLACE("Paste in place","LCONTROL+LSHIFT+V"), PASTE_WITHOUT_CHILDREN("Paste without children",""),
+        MODEL_GROUPS("Model groups",""), MIRROR_GEOMETRY("Mirror geometry",""), AUTO_UV("Auto UV layout",""),
         ANIMATION_TOOLS("Animation tools","F4"), DELETE_KEY("Delete animation key","BACK"), MIRROR_KEY("Mirror pasted pose",""), BAKE("Bake channel",""),
         PROJECTS("Projects","LCONTROL+TAB"), NEW_PROJECT("New project","LCONTROL+N"), OPEN_PROJECT("Open project","LCONTROL+O"), SAVE_AS("Save as","LCONTROL+LSHIFT+S"), EXPORT("Export project",""),
         EXIT("Back / cancel","ESCAPE"), REDUCE("Reduce channel",""), REDUCE_ALL("Reduce clip",""),
@@ -27,8 +29,7 @@ final class StudioKeys {
     }
     private final File file;
     private final EnumMap<Action,SortedSet<Integer>> map=new EnumMap<>(Action.class);
-    private final SortedSet<Integer> down=new TreeSet<>(),peak=new TreeSet<>();
-    private boolean fired;
+    private final KeyChord chord=new KeyChord(StudioKeys::canonical,StudioKeys::modifier);
     private static boolean modifier(int k){return k==Keyboard.KEY_LCONTROL||k==Keyboard.KEY_LSHIFT||k==Keyboard.KEY_LMENU||k==Keyboard.KEY_LMETA||k==Keyboard.KEY_RMETA;}
     StudioKeys(File root){
         file=new File(root,"config/srpau-shortcuts.properties");reload();
@@ -64,12 +65,7 @@ final class StudioKeys {
             catch(AtomicMoveNotSupportedException ex){Files.move(tmp,file.toPath(),StandardCopyOption.REPLACE_EXISTING);}
         }catch(IOException ex){org.apache.logging.log4j.LogManager.getLogger("SRPAnimationUtil").warn("Could not save shortcuts",ex);}
     }
-    void clear(){down.clear();peak.clear();fired=false;}
-    SortedSet<Integer> event(int key,boolean pressed){
-        if(key<=0)return null;key=canonical(key);
-        if(pressed){if(down.isEmpty()||(fired&&down.stream().allMatch(StudioKeys::modifier))){peak.clear();peak.addAll(down);fired=false;}if(down.add(key)&&!fired)peak.add(key);return null;}
-        if(!down.remove(key)||fired)return null;
-        fired=true;return new TreeSet<>(peak);
-    }
+    void clear(){chord.clear();}
+    SortedSet<Integer> event(int key,boolean pressed){return chord.event(key,pressed);}
     Action match(Collection<Integer> chord){if(chord==null||chord.isEmpty())return null;for(Action a:Action.values())if(map.get(a).equals(chord))return a;return null;}
 }

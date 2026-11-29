@@ -35,6 +35,8 @@ jobs:
           java -cp /tmp/srpau-gizmo-test dev.srpau.StudioLayersTest
           javac -d /tmp/srpau-gizmo-test src/main/java/dev/srpau/PaintProjection.java tests/PaintProjectionTest.java
           java -cp /tmp/srpau-gizmo-test dev.srpau.PaintProjectionTest
+          javac -d /tmp/srpau-gizmo-test src/main/java/dev/srpau/ModelTransform.java src/main/java/dev/srpau/UVPacking.java src/main/java/dev/srpau/KeyChord.java tests/StudioCoreTest.java
+          java -cp /tmp/srpau-gizmo-test dev.srpau.StudioCoreTest
           javac -d /tmp/srpau-gizmo-test src/main/java/dev/srpau/AdventurerUV.java tests/AdventurerUVTest.java
           java -cp /tmp/srpau-gizmo-test dev.srpau.AdventurerUVTest
           javac -d /tmp/srpau-gizmo-test src/main/java/dev/srpau/FootPlant.java tests/FootPlantTest.java
