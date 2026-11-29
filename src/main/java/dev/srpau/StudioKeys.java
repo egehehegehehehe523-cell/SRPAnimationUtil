@@ -27,6 +27,7 @@ final class StudioKeys {
     private final EnumMap<Action,SortedSet<Integer>> map=new EnumMap<>(Action.class);
     private final SortedSet<Integer> down=new TreeSet<>(),peak=new TreeSet<>();
     private boolean fired;
+    private static boolean modifier(int k){return k==Keyboard.KEY_LCONTROL||k==Keyboard.KEY_LSHIFT||k==Keyboard.KEY_LMENU||k==Keyboard.KEY_LMETA||k==Keyboard.KEY_RMETA;}
     StudioKeys(File root){
         file=new File(root,"config/srpau-shortcuts.properties");reset();
         Properties p=new Properties();
@@ -62,7 +63,7 @@ final class StudioKeys {
     void clear(){down.clear();peak.clear();fired=false;}
     SortedSet<Integer> event(int key,boolean pressed){
         if(key<=0)return null;key=canonical(key);
-        if(pressed){if(down.isEmpty()){peak.clear();fired=false;}if(down.add(key)&&!fired)peak.add(key);return null;}
+        if(pressed){if(down.isEmpty()||(fired&&down.stream().allMatch(StudioKeys::modifier))){peak.clear();peak.addAll(down);fired=false;}if(down.add(key)&&!fired)peak.add(key);return null;}
         if(!down.remove(key)||fired)return null;
         fired=true;return new TreeSet<>(peak);
     }
