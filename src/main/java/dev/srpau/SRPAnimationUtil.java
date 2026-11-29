@@ -4,7 +4,7 @@ import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 
-@Mod(modid="srpanimationutil", name="SRP Animation Util", version="0.1.24",
+@Mod(modid="srpanimationutil", name="SRP Animation Util", version="0.1.25",
     acceptedMinecraftVersions="[1.12.2]",
     acceptableRemoteVersions="*", dependencies="after:tabula;after:ichunutil;required-after:srparasites")
 public final class SRPAnimationUtil {

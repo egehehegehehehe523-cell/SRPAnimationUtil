@@ -221,24 +221,163 @@ final class BoneEditor {
         recordTrack(clip,selected,id,before,after,at,at,ch);
         dirty=true;curveNotice=oldCount+" > "+count+" keys";
     }
+    private void restoreBatch(Animation a,Map<String,ArrayList<AnimationComponent>> tracks,Node bone,int at,int ch){
+        for(Map.Entry<String,ArrayList<AnimationComponent>> e:tracks.entrySet())a.sets.put(e.getKey(),new ArrayList<>(e.getValue()));
+        focusClip(a);selected=bone;mode=ch;seek(at);
+    }
+    private void reduceClip(){
+        if(clip==null){curveNotice="Select a clip";return;}
+        finishGizmo(false);
+        int n=length(),at=frame,ch=mode;
+        if(n>1200){curveNotice="Clip exceeds 60s";return;}
+        long budget=0;
+        for(Node bone:bones){
+            List<AnimationComponent> track=clip.sets.get(bone.base.identifier);
+            for(int k=0;k<3;k++)if(ChannelCurves.canReduce(track,k)&&KeyframeRetime.keys(track,k).size()>=3){budget+=n+1;break;}
+        }
+        if(budget>120000){curveNotice="Sample budget exceeded";return;}
+        Map<String,ArrayList<AnimationComponent>> before=new LinkedHashMap<>(),after=new LinkedHashMap<>();
+        int removed=0,channels=0;
+        for(Node bone:bones){
+            String id=bone.base.identifier;
+            ArrayList<AnimationComponent> old=copyTrack(clip,id),result=old;
+            if(old==null)continue;
+            boolean[] eligible=new boolean[3];boolean any=false;
+            for(int k=0;k<3;k++){
+                eligible[k]=ChannelCurves.canReduce(old,k)&&KeyframeRetime.keys(old,k).size()>=3;any|=eligible[k];
+            }
+            if(!any)continue;
+            double[][][] samples=new double[3][n+1][];
+            for(int i=0;i<=n;i++){
+                eval(bone,i);
+                if(eligible[0])samples[0][i]=bone.pose.position.clone();
+                if(eligible[1])samples[1][i]=bone.pose.rotation.clone();
+                if(eligible[2])samples[2][i]=bone.pose.scale.clone();
+            }
+            for(int k=0;k<3;k++)if(eligible[k]){
+                double[] base=k==0?bone.base.position:k==1?bone.base.rotation:bone.base.scale;
+                int oldCount=KeyframeRetime.keys(result,k).size();
+                ArrayList<AnimationComponent> reduced=ChannelCurves.reduce(result,k,samples[k],base,k==0?.05:k==1?.5:.005);
+                int count=KeyframeRetime.keys(reduced,k).size();
+                if(count<oldCount){removed+=oldCount-count;channels++;result=reduced;}
+            }
+            if(result!=old){before.put(id,old);after.put(id,result);}
+        }
+        if(after.isEmpty()){refreshFields();curveNotice="No safe reduction";return;}
+        Animation a=clip;Node bone=selected;
+        restoreBatch(a,after,bone,at,ch);
+        history.record(()->restoreBatch(a,before,bone,at,ch),()->restoreBatch(a,after,bone,at,ch));
+        dirty=true;curveNotice="-"+removed+" keys / "+channels+" tracks";
+    }
+    private boolean graph;
+    private int graphHandle=-1;
+    private AdvancedCurve.Handles pendingHandles;
+    private int graphX,graphY,graphW,graphH;
+    private int graphEnd(){return keyTick>=0?keyTick:frame;}
+    private double[] poseAt(int tick,int ch){
+        eval(selected,tick);
+        return (ch==0?selected.pose.position:ch==1?selected.pose.rotation:selected.pose.scale).clone();
+    }
+    private void applyEase(AdvancedCurve.Mode choice,AdvancedCurve.Handles handles){
+        if(selected==null||clip==null)return;
+        int ch=mode,b=graphEnd();NavigableSet<Integer> keys=channelKeys(ch);Integer a=keys.lower(b);
+        if(a==null||!keys.contains(b)){curveNotice="Select an end key";return;}
+        String id=selected.base.identifier;ArrayList<AnimationComponent> before=copyTrack(clip,id);
+        try{
+            double[] m0=new double[3],m1=new double[3];
+            if(choice==AdvancedCurve.Mode.CATMULL){
+                Integer prev=keys.lower(a),next=keys.higher(b);
+                double[] av=poseAt(a,ch),bv=poseAt(b,ch),pv=prev==null?av:poseAt(prev,ch),nv=next==null?bv:poseAt(next,ch);
+                for(int k=0;k<3;k++){
+                    m0[k]=prev==null?bv[k]-av[k]:(bv[k]-pv[k])*(b-a)/(double)(b-prev);
+                    m1[k]=next==null?bv[k]-av[k]:(nv[k]-av[k])*(b-a)/(double)(next-a);
+                }
+            }
+            ArrayList<AnimationComponent> after=ChannelCurves.advanced(before,ch,a,b,choice,handles,m0,m1);
+            // Negative scale is not supported by the authoring controls.
+            if(ch==2){
+                clip.sets.put(id,after);
+                try{for(int i=0;i<=128;i++){
+                    eval(selected,(float)(a+(b-a)*i/128D));
+                    for(double v:selected.pose.scale)if(v<=0||!Double.isFinite(v))throw new IllegalArgumentException("Curve crosses zero scale");
+                }}finally{clip.sets.put(id,before);}
+            }
+            restoreTrack(clip,selected,id,after,b,ch);
+            recordTrack(clip,selected,id,before,after,b,b,ch);
+            keyChannel=ch;keyTick=b;dirty=true;curveNotice=choice.name();
+        }catch(IllegalArgumentException ex){curveNotice=ex.getMessage();refreshFields();}
+    }
     private void cycleEase(){
         if(selected==null||clip==null){curveNotice="Select a bone";return;}
         finishGizmo(false);
-        int ch=keyChannel>=0?keyChannel:mode,b=keyTick>=0?keyTick:frame;
-        NavigableSet<Integer> keys=channelKeys(ch);
-        Integer a=keys.lower(b);
+        int ch=mode,b=graphEnd();NavigableSet<Integer> keys=channelKeys(ch);Integer a=keys.lower(b);
         if(a==null||!keys.contains(b)){curveNotice="Select an end key";return;}
-        String id=selected.base.identifier;
-        ArrayList<AnimationComponent> before=copyTrack(clip,id);
         try{
-            CurveFit.Ease old=ChannelCurves.incoming(before,ch,a,b);
-            CurveFit.Ease[] all=CurveFit.Ease.values();
-            CurveFit.Ease next=old==null?all[0]:all[(old.ordinal()+1)%all.length];
-            ArrayList<AnimationComponent> after=ChannelCurves.ease(before,ch,a,b,next);
-            restoreTrack(clip,selected,id,after,b,ch);
-            recordTrack(clip,selected,id,before,after,b,b,ch);
-            keyChannel=ch;keyTick=b;dirty=true;curveNotice=next.label;
+            List<AnimationComponent> track=clip.sets.get(selected.base.identifier);
+            AdvancedCurve.Mode old=ChannelCurves.advancedMode(track,ch,a,b);
+            AdvancedCurve.Mode[] all=AdvancedCurve.Mode.values();
+            applyEase(all[(old.ordinal()+1)%all.length],AdvancedCurve.Handles.defaults());
         }catch(IllegalArgumentException ex){curveNotice=ex.getMessage();}
+    }
+    private int gx(double t){return graphX+(int)Math.round(t*graphW);}
+    private int gy(double v){return graphY+(int)Math.round((2-v)*graphH/3);}
+    private void graphLine(int x,int y,int xx,int yy,int color){
+        int n=Math.max(1,Math.max(Math.abs(xx-x),Math.abs(yy-y)));
+        for(int i=0;i<=n;i++){int a=x+(xx-x)*i/n,b=y+(yy-y)*i/n;Gui.drawRect(a,b,a+1,b+1,color);}
+    }
+    private void drawGraph(){
+        text("CURVE | "+modeName()+" "+"XYZ".substring(axis,axis+1),left+8,top+6,FG,right-left-16);
+        if(selected==null||clip==null)return;
+        int b=graphEnd();NavigableSet<Integer> keys=channelKeys(mode);Integer a=keys.lower(b);
+        if(a==null||!keys.contains(b)){text("Select the ending diamond of a segment.",left+8,top+22,MUTED,right-left-16);return;}
+        graphX=left+28;graphY=top+32;graphW=right-left-52;graphH=bottom-top-56;
+        if(graphW<32||graphH<24)return;
+        List<AnimationComponent> track=clip.sets.get(selected.base.identifier);
+        AdvancedCurve.Mode type;
+        AdvancedCurve.Handles handles;
+        try{type=ChannelCurves.advancedMode(track,mode,a,b);handles=ChannelCurves.handles(track,mode,a,b);}
+        catch(IllegalArgumentException ex){text(ex.getMessage(),left+8,top+22,MUTED,right-left-16);return;}
+        if(pendingHandles!=null){handles=pendingHandles;type=AdvancedCurve.Mode.BEZIER;}
+        text(type.name()+" | tick "+a+" - "+b,left+8,top+18,MUTED,right-left-16);
+        for(int i=0;i<=4;i++)graphLine(gx(i/4D),graphY,gx(i/4D),graphY+graphH,EDGE);
+        for(int i=-1;i<=2;i++)graphLine(graphX,gy(i),graphX+graphW,gy(i),EDGE);
+        text("0",left+8,gy(0)-4,MUTED,18);text("1",left+8,gy(1)-4,MUTED,18);
+        double start=poseAt(a,mode)[axis],end=poseAt(b,mode)[axis],delta=end-start;
+        // Flat endpoint segments can still contain a spline excursion.
+        double denom=Math.abs(delta)<1e-9?1:delta;
+        int py=gy(0);
+        for(int i=1;i<=96;i++){
+            double t=i/96D,v;
+            if(pendingHandles!=null)v=AdvancedCurve.value(type,handles,t);
+            else{
+                eval(selected,(float)(a+(b-a)*t));v=((mode==0?selected.pose.position:mode==1?selected.pose.rotation:selected.pose.scale)[axis]-start)/denom;
+            }
+            int y=gy(Math.max(-1,Math.min(2,v)));
+            graphLine(gx((i-1)/96D),py,gx(t),y,ACCENT);py=y;
+        }
+        if(type==AdvancedCurve.Mode.BEZIER){
+            graphLine(gx(0),gy(0),gx(handles.x1),gy(handles.y1),MUTED);
+            graphLine(gx(1),gy(1),gx(handles.x2),gy(handles.y2),MUTED);
+            for(int i=0;i<2;i++){
+                final int handle=i;int x=gx(i==0?handles.x1:handles.x2),y=gy(i==0?handles.y1:handles.y2);
+                Gui.drawRect(x-4,y-4,x+5,y+5,0xffffc46a);
+                final AdvancedCurve.Handles original=handles;
+                controls.add(new Control(x-7,y-7,15,15,()->{graphHandle=handle;pendingHandles=original;}));
+            }
+        }
+        text("Ease: cycle presets | Bezier: drag gold handles",left+8,bottom-12,MUTED,right-left-16);
+    }
+    private void dragGraph(int mx,int my){
+        if(pendingHandles==null||graphHandle<0||graphW<=0||graphH<=0)return;
+        double x=(mx-graphX)/(double)graphW,y=2-3*(my-graphY)/(double)graphH;
+        AdvancedCurve.Handles h=pendingHandles;
+        if(graphHandle==0)pendingHandles=new AdvancedCurve.Handles(Math.min(x,h.x2),y,h.x2,h.y2);
+        else pendingHandles=new AdvancedCurve.Handles(h.x1,h.y1,Math.max(x,h.x1),y);
+    }
+    private void endGraph(boolean apply){
+        if(graphHandle<0)return;
+        AdvancedCurve.Handles h=pendingHandles;graphHandle=-1;pendingHandles=null;
+        if(apply&&h!=null)applyEase(AdvancedCurve.Mode.BEZIER,h);
     }
     private void keyframe(){
         if(selected==null||clip==null){status="Create or select a clip first.";return;}
@@ -538,13 +677,13 @@ final class BoneEditor {
             controls.add(new Control(x+10,y,Math.max(0,w-x-10),13,()->select(n)));
         }
         checker();
-        renderModel(partial,mx,my);
+        if(graph)drawGraph();else renderModel(partial,mx,my);
         button(left+4,25,37,15,"Move",mode==0,()->setMode(0));
         button(left+44,25,49,15,"Rotate",mode==1,()->setMode(1));
         button(left+96,25,40,15,"Scale",mode==2,()->setMode(2));
         button(left+139,25,29,15,"Fit",false,this::fit);
-        text("Parent",left+173,29,MUTED,right-left-177);
-        text("RMB orbit | wheel zoom",left+5,bottom-12,MUTED,right-left-10);
+        if(right-left>=223)button(left+172,25,48,15,graph?"Model":"Graph",graph,()->{endGraph(false);graph=!graph;});
+        if(!graph)text("RMB orbit | wheel zoom",left+5,bottom-12,MUTED,right-left-10);
         drawTimeline();
         text(status,5,h-11,MUTED,left-10);
         input(mx,my,timelineTop,timelineX(),timelineWidth());
@@ -567,9 +706,10 @@ final class BoneEditor {
         Gui.drawRect(left,bottom,right,h,0xff202229);
         panelTitle("TIMELINE",left,bottom,right-left);
         if(right-left>=195){
-            button(left+70,bottom+1,49,15,"Reduce",false,this::reduceChannel);
+            button(left+70,bottom+1,49,15,"Reduce",false,()->{if(net.minecraft.client.gui.GuiScreen.isShiftKeyDown())reduceClip();else reduceChannel();});
             button(left+122,bottom+1,39,15,"Ease",false,this::cycleEase);
-            text(curveNotice,left+166,bottom+5,MUTED,right-left-170);
+            if(right-left>=245){button(left+164,bottom+1,29,15,"All",false,this::reduceClip);text(curveNotice,left+198,bottom+5,MUTED,right-left-202);}
+            else text(curveNotice,left+166,bottom+5,MUTED,right-left-170);
         }
         int y=bottom+19,mid=(left+right)/2;
         button(mid-44,y,24,15,"|<",false,()->seek(0));
@@ -656,22 +796,25 @@ final class BoneEditor {
                 boolean clicked=false;
                 for(Control c:controls)if(c.contains(mx,my)){c.action.run();clicked=true;break;}
                 if(!clicked&&mx>=tx&&mx<right&&my>=ty&&my<timelineEnd){if(!beginKeyDrag(mx,my)){dragTimeline=true;seek(timeAt(mx));}}
-                else if(!clicked&&viewport(mx,my)&&!beginGizmo(mx,my)){
+                else if(!clicked&&!graph&&viewport(mx,my)&&!beginGizmo(mx,my)){
                     Node best=null;double depth=Double.NEGATIVE_INFINITY;
                     for(CubeHit hit:hits){double z=hit.depthAt(mx,my);if(z>depth){depth=z;best=hit.owner;}}
                     if(best!=selected)select(best);
                 }
             }
         }else if(l&&leftDown){
-            if(dragKey)updateKeyDrag(mx);
+            if(graphHandle>=0)dragGraph(mx,my);
+            else if(dragKey)updateKeyDrag(mx);
             else if(dragTimeline)seek(timeAt(mx));
             if(gizmoDrag!=null)updateGizmo(mx,my);
         }
-        if(!l){if(dragKey&&leftDown){updateKeyDrag(mx);finishKeyDrag();}dragTimeline=false;finishGizmo(true);}
+        if(!l){if(graphHandle>=0)endGraph(true);if(dragKey&&leftDown){updateKeyDrag(mx);finishKeyDrag();}dragTimeline=false;finishGizmo(true);}
         leftDown=l;rightDown=r;lastX=mx;lastY=my;
     }
     void key(char c,int k){
         if(k==Keyboard.KEY_ESCAPE){
+            if(graphHandle>=0){endGraph(false);return;}
+            if(graph){graph=false;return;}
             if(dragKey){dragKey=false;dragKeyMoved=false;dragKeyTarget=-1;return;}
             if(gizmoDrag!=null){finishGizmo(false);return;}
             if(dirty){status="Use Apply & back, or Cancel twice to discard.";}else BoneEditorEvents.close();
@@ -681,7 +824,7 @@ final class BoneEditor {
             if(k==Keyboard.KEY_Z){historyStep(net.minecraft.client.gui.GuiScreen.isShiftKeyDown());return;}
             if(k==Keyboard.KEY_Y){historyStep(true);return;}
         }
-        if(gizmoDrag!=null||dragKey)return;
+        if(gizmoDrag!=null||dragKey||graphHandle>=0)return;
         if(attachedBone!=null&&attachmentSettings)for(GuiTextField f:attachmentFields)if(f.isFocused()){
             if(k==Keyboard.KEY_RETURN){try{readAttachment();}catch(RuntimeException ignored){}refreshAttachmentFields();f.setFocused(false);}
             else if(f.textboxKeyTyped(c,k))try{readAttachment();}catch(RuntimeException ignored){}
@@ -693,6 +836,7 @@ final class BoneEditor {
             else if(v.textboxKeyTyped(c,k))try{proposed=readFields();preview=true;playing=false;}catch(RuntimeException ignored){}
             return;
         }
+        if(k==Keyboard.KEY_F6){graph=!graph;return;}
         if(k==Keyboard.KEY_G)setMode(0);else if(k==Keyboard.KEY_R)setMode(1);else if(k==Keyboard.KEY_S)setMode(2);
         else if(k==Keyboard.KEY_X)axis=0;else if(k==Keyboard.KEY_Y)axis=1;else if(k==Keyboard.KEY_Z)axis=2;
         else if(k==Keyboard.KEY_LEFT||k==Keyboard.KEY_RIGHT){

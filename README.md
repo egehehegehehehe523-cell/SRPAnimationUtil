@@ -1,4 +1,4 @@
-# SRP Animation Util (0.1.18 development prototype)
+# SRP Animation Util (0.1.25 development prototype)
 
 Minecraft 1.12.2 Forge 14.23.5.2860, Tabula 7.1.0, iChunUtil 7.2.2, SRP 1.10.9. Install alongside these mods, do not replace them. Automatic import uses a single Tabula mixin discovered via the MixinConfigs manifest (Cleanroom/CleanMix or MixinBooter 11+). Client-only. No SRP code or assets are bundled.
 
@@ -93,3 +93,6 @@ Measure approximate head-box centre from supplied tick-zero TBL pose: .457 block
 
 ## Sparse curves (experimental editor tools)
 Select a bone and Position, Rotation or Scale, then click **Reduce** in the timeline header. The active channel is fitted to fewer native Tabula ramps with linear, quadratic in/out or cubic smoothstep easing. Maximum per-axis deviation against the original piecewise-linear track is bounded by 0.05 model pixels, 0.5 degrees or 0.005 scale units, respectively (excluding floating point roundoff). Endpoints and the clip duration are retained; loops are not made seamless automatically. Curved or discontinuous tracks are not automatically reduced. Undo restores the exact previous track. Original import remains unchanged until you choose Reduce. For an authored or reduced ramp, select its ending diamond and click **Ease** to cycle Linear, Ease in, Ease out and Ease in/out. Mixed position/rotation/scale components are separated only when necessary; overlapping unequal ramps are rejected rather than altered. Native progressionCoords serialize with ordinary .tbl projects. Overshoot, arbitrary spline handles, multi-bone reduction and separate runtime export are not included in this first pass.
+
+### Advanced curves
+**All** or Shift+Reduce reduces the entire clip in one undoable transaction. **Ease** cycles through linear, in, out, smooth, Catmull, Bezier, back (overshoot), elastic and bounce. Select the ending diamond of a segment first. **Graph** (F6) shows the actual selected axis curve; choose Bezier and drag either gold handle to change timing and value. Escape cancels a drag; release records one undo action. Catmull computes time-aware neighboring tangents for the selected segment at application time; reapply after changing adjacent poses. Overshoot is encoded as signed additive native ramps, not a custom runtime. Elastic/bounce and nonuniform Bezier timing are polynomial approximations; sharp bounce corners may be rounded. Existing unrelated channels and project serialization remain native. See docs/UNIFIED_WORKSPACE.md for the replacement-interface plan.

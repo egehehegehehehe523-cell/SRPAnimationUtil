@@ -80,4 +80,43 @@ final class ChannelCurves {
         }
         Collections.sort(out);return out;
     }
+
+    static AdvancedCurve.Mode advancedMode(List<AnimationComponent> track,int ch,int a,int b){
+        incoming(track,ch,a,b);
+        AdvancedCurve.Mode found=null;
+        for(AnimationComponent c:track)if(active(c,ch)&&nz(v(c,ch,false))&&c.startKey==a&&c.startKey+c.length==b){
+            AdvancedCurve.Mode m=AdvancedCurve.mode(c.name);
+            if(m!=null){if(found!=null&&found!=m)return AdvancedCurve.Mode.LINEAR;found=m;}
+        }
+        if(found!=null)return found;
+        CurveFit.Ease e=incoming(track,ch,a,b);
+        return e==null?AdvancedCurve.Mode.LINEAR:AdvancedCurve.Mode.values()[e.ordinal()];
+    }
+    static AdvancedCurve.Handles handles(List<AnimationComponent> track,int ch,int a,int b){
+        for(AnimationComponent c:track)if(active(c,ch)&&c.startKey==a&&c.startKey+c.length==b&&AdvancedCurve.mode(c.name)==AdvancedCurve.Mode.BEZIER)
+            return AdvancedCurve.handles(c.name);
+        return AdvancedCurve.Handles.defaults();
+    }
+    static ArrayList<AnimationComponent> advanced(List<AnimationComponent> track,int ch,int a,int b,AdvancedCurve.Mode mode,
+            AdvancedCurve.Handles handles,double[] m0,double[] m1){
+        incoming(track,ch,a,b);
+        ArrayList<AnimationComponent> out=new ArrayList<>();
+        double[] delta=new double[3],offset=new double[3];
+        for(AnimationComponent c:track){
+            if(!active(c,ch)||!nz(v(c,ch,false))||c.startKey!=a||c.startKey+c.length!=b){out.add(c);continue;}
+            keepOther(out,c,ch);
+            for(int i=0;i<3;i++){delta[i]+=v(c,ch,false)[i];offset[i]+=v(c,ch,true)[i];}
+        }
+        List<AdvancedCurve.Basis> basis=mode==AdvancedCurve.Mode.CATMULL?AdvancedCurve.catmull(delta,m0,m1):AdvancedCurve.scalar(mode,handles,delta);
+        if(nz(offset)){
+            AnimationComponent start=new AnimationComponent("Curve offset",1,a);
+            System.arraycopy(offset,0,v(start,ch,true),0,3);out.add(start);
+        }
+        for(AdvancedCurve.Basis part:basis)if(nz(part.delta)){
+            AnimationComponent c=new AnimationComponent(AdvancedCurve.name(mode,handles),b-a,a);
+            System.arraycopy(part.delta,0,v(c,ch,false),0,3);
+            c.progressionCoords=part.coords;out.add(c);
+        }
+        Collections.sort(out);return out;
+    }
 }
