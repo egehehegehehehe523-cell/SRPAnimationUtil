@@ -16,8 +16,8 @@ public final class BoneEditorEvents {
     public static void open(GuiWorkspace workspace){
         if(active!=null || workspace.remoteSession || workspace.host!=null)return;
         ProjectInfo project=workspace.getOpenProject();
-        if(project==null || project.metadata==null || project.metadata.stream().noneMatch(s->s.startsWith("srpau:rig:"))){
-            ClientHooks.message("Import an SRP rig before opening Animate.");
+        if(project==null){
+            ClientHooks.message("Open or create a project before opening Studio.");
             return;
         }
         try{active=new BoneEditor(workspace,project);}
@@ -43,7 +43,7 @@ public final class BoneEditorEvents {
     public void keyboard(GuiScreenEvent.KeyboardInputEvent.Pre e){
         if(active==null || e.getGui()!=active.workspace)return;
         e.setCanceled(true);
-        if(Keyboard.getEventKeyState())active.key(Keyboard.getEventCharacter(),Keyboard.getEventKey());
+        active.key(Keyboard.getEventCharacter(),Keyboard.getEventKey(),Keyboard.getEventKeyState());
     }
     @SubscribeEvent
     public void tick(TickEvent.ClientTickEvent e){

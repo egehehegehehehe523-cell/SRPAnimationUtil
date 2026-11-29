@@ -60,15 +60,33 @@ final class BoneEditor {
     private final List<KeyMarker> keyMarkers=new ArrayList<>();
     private final EditHistory history=new EditHistory();
     private double[] proposed;
+    private enum WorkMode { MODEL, PAINT, ANIMATE }
+    private WorkMode workMode=WorkMode.ANIMATE;
+    private final Map<String,Node> nodeCache=new HashMap<>();
+    private final StudioKeys shortcuts=new StudioKeys(mc.mcDataDir);
+    private boolean shortcutPanel,menuPanel;
+    private int shortcutScroll;
+    private StudioKeys.Action captureShortcut;
+    private String shortcutMessage="";
+    private CubeInfo clipboard;
+    private String deleteConfirm="";
+    private int property;
+    private static final String[] PROPERTIES={"Position","Rotation","Scale","Dimensions","Offset","UV offset","Inflate","Opacity"};
+    private StudioPaint.Tool paintTool=StudioPaint.Tool.BRUSH;
+    private int paintColor=0xffa9c46c,brushSize=1,paintX,paintY,paintW,paintH,paintLastX,paintLastY,paintStartX,paintStartY;
+    private boolean paintMirror,paintDragging,textureDirty=true;
+    private java.awt.image.BufferedImage paintBefore;
+    private final int[] palette={0xff000000,0xffffffff,0xff727272,0xffaa3333,0xffd99741,0xffe6db62,0xff78a85a,0xff4192b7,0xff7355a9,0xff80563f};
+    private final GuiTextField colorField=new GuiTextField(50,font,0,0,84,16);
     private String status="Select a bone, then drag its coloured handles.";
     private int w,h,left,right,top=43,bottom;
     private static final int BG=0xff1c1e24,PANEL=0xff25272e,EDGE=0xff383c47,FG=0xffe4e9f0,MUTED=0xffa2acbc,ACCENT=0xff6b96f7;
     private static final class Node {
         final CubeInfo base,pose;
         final List<Node> children=new ArrayList<>();
-        final ModelRenderer geometry;
-        final boolean bone;
-        final int depth;
+        ModelRenderer geometry;
+        boolean bone;
+        int depth;
         Node(CubeInfo base,ModelRenderer geometry,boolean bone,int depth){
             this.base=base;this.geometry=geometry;this.bone=bone;this.depth=depth;
             pose=new CubeInfo(base.name);
@@ -111,14 +129,15 @@ final class BoneEditor {
     BoneEditor(GuiWorkspace workspace,ProjectInfo original){
         this.workspace=workspace;projectId=original.identifier;
         project=new Gson().fromJson(original.getAsJson(),ProjectInfo.class);
-        project.identifier=projectId;project.bufferedTexture=original.bufferedTexture;
+        project.identifier=projectId;project.bufferedTexture=original.bufferedTexture==null?null:StudioPaint.copy(original.bufferedTexture,original.bufferedTexture.getWidth(),original.bufferedTexture.getHeight());
         if(AdventurerBends.upgrade(project)){
             dirty=true;status="Updated Adventurer rig; Apply & back to save.";
         }
         mesh.textureWidth=project.textureWidth;mesh.textureHeight=project.textureHeight;
         for(CubeInfo cube:project.cubes)roots.add(node(cube,0));
         for(CubeGroup group:project.cubeGroups)addGroup(group);
-        if(bones.isEmpty())throw new IllegalArgumentException("No imported joints found");
+        if(bones.isEmpty())workMode=WorkMode.MODEL;
+        colorField.setMaxStringLength(9);colorField.setText("FFA9C46C");
         name=new GuiTextField(0,font,0,0,120,16);name.setMaxStringLength(80);
         for(int i=0;i<3;i++){values[i]=new GuiTextField(i+1,font,0,0,47,16);values[i].setMaxStringLength(18);}
         for(int i=0;i<3;i++){attachmentFields[i]=new GuiTextField(10+i,font,0,0,47,16);attachmentFields[i].setMaxStringLength(18);}
@@ -139,7 +158,9 @@ final class BoneEditor {
             geometry=new ModelRenderer(mesh,c.txOffset[0],c.txOffset[1]);geometry.mirror=c.txMirror;
             geometry.addBox((float)c.offset[0],(float)c.offset[1],(float)c.offset[2],c.dimensions[0],c.dimensions[1],c.dimensions[2],(float)c.mcScale);
         }
-        Node n=new Node(c,geometry,joint,depth);
+        Node n=nodeCache.get(c.identifier);
+        if(n==null||n.base!=c){n=new Node(c,geometry,joint,depth);nodeCache.put(c.identifier,n);}
+        else{n.geometry=geometry;n.bone=joint;n.depth=depth;n.children.clear();}
         if(joint)bones.add(n);
         for(CubeInfo child:c.getChildren())n.children.add(node(child,depth+(joint?1:0)));
         return n;
@@ -163,7 +184,7 @@ final class BoneEditor {
         CubeInfo b=n.base,p=n.pose;
         System.arraycopy(b.position,0,p.position,0,3);System.arraycopy(b.rotation,0,p.rotation,0,3);
         System.arraycopy(b.scale,0,p.scale,0,3);p.opacity=b.opacity;p.hidden=b.hidden;
-        if(clip!=null){
+        if(workMode==WorkMode.ANIMATE&&clip!=null){
             List<AnimationComponent> track=clip.sets.get(b.identifier);
             if(track!=null)for(AnimationComponent c:track)if(!c.hidden&&c.length>0)c.animate(p,time);
         }
@@ -172,10 +193,10 @@ final class BoneEditor {
     private void refreshFields(){
         if(selected==null){for(GuiTextField v:values)v.setText("");return;}
         eval(selected,frame);
-        double[] v=channel(selected);
+        double[] v=workMode==WorkMode.MODEL?propertyValues(selected.base):channel(selected);
         for(int i=0;i<3;i++)values[i].setText(String.format(Locale.ROOT,"%.4f",v[i]));
     }
-    private void setMode(int m){finishGizmo(false);clearKey();mode=m;preview=false;proposed=null;refreshFields();}
+    private void setMode(int m){finishGizmo(false);clearKey();mode=m;if(workMode==WorkMode.MODEL)property=m;preview=false;proposed=null;refreshFields();}
     private void togglePlayback(){
         finishGizmo(false);
         if(clip==null)return;
@@ -192,7 +213,7 @@ final class BoneEditor {
         return v;
     }
     private void adjust(int i,double delta){
-        if(selected==null||clip==null)return;
+        if(selected==null||(workMode==WorkMode.ANIMATE&&clip==null))return;
         if(playing){playing=false;refreshFields();}
         try{proposed=readFields();}catch(RuntimeException ex){eval(selected,frame);proposed=channel(selected).clone();}
         proposed[i]+=delta;if(mode==2)proposed[i]=Math.max(.01,proposed[i]);
@@ -365,7 +386,7 @@ final class BoneEditor {
                 controls.add(new Control(x-7,y-7,15,15,()->{graphHandle=handle;pendingHandles=original;}));
             }
         }
-        text("Ease: cycle presets | Bezier: drag gold handles",left+8,bottom-12,MUTED,right-left-16);
+        text("Bezier control handles",left+8,bottom-12,MUTED,right-left-16);
     }
     private void dragGraph(int mx,int my){
         if(pendingHandles==null||graphHandle<0||graphW<=0||graphH<=0)return;
@@ -380,6 +401,7 @@ final class BoneEditor {
         if(apply&&h!=null)applyEase(AdvancedCurve.Mode.BEZIER,h);
     }
     private void keyframe(){
+        if(workMode==WorkMode.MODEL){applyProperty();return;}
         if(selected==null||clip==null){status="Create or select a clip first.";return;}
         try{
             double[] desired=preview&&proposed!=null?proposed.clone():readFields();
@@ -420,7 +442,8 @@ final class BoneEditor {
     }
     private String modeName(){return mode==0?"Position":mode==1?"Rotation":"Scale";}
     private void duration(Animation a,int t){
-        a.sets.computeIfAbsent(bones.get(0).base.identifier,k->new ArrayList<>()).add(new AnimationComponent("Duration",1,Math.max(0,t-1)));
+        if(roots.isEmpty())return;
+        a.sets.computeIfAbsent(roots.get(0).base.identifier,k->new ArrayList<>()).add(new AnimationComponent("Duration",1,Math.max(0,t-1)));
     }
     private void newClip(){
         String label=name.getText().trim();
@@ -448,7 +471,8 @@ final class BoneEditor {
     }
     private void extendClip(){
         if(clip==null||length()>=1200)return;
-        Animation a=clip;String id=bones.get(0).base.identifier;
+        if(roots.isEmpty())return;
+        Animation a=clip;String id=roots.get(0).base.identifier;
         ArrayList<AnimationComponent> before=copyTrack(a,id);
         int at=frame;duration(a,Math.min(1200,length()+20));dirty=true;
         recordTrack(a,selected,id,before,copyTrack(a,id),at,at,mode);
@@ -493,7 +517,7 @@ final class BoneEditor {
         setMode(best.channel);seek(best.tick);
         keyTick=best.tick;keyChannel=best.channel;dragKeyTarget=keyTick;
         keyMouseStart=x;dragKey=true;dragKeyMoved=false;
-        status="Drag key to move; Shift+arrows nudge.";
+        status="Key selected.";
         return true;
     }
     private void updateKeyDrag(int x){
@@ -540,11 +564,11 @@ final class BoneEditor {
     private void text(String s,int x,int y,int color,int max){font.drawString(font.trimStringToWidth(s,Math.max(0,max)),x,y,color);}
     private String boneName(Node n){return n==null?"No bone selected":n.base.name.replaceFirst("^[0-9]{4,}_","");}
     private void visibleBones(Node n,List<Node> result){
-        if(n.bone)result.add(n);
+        if(workMode!=WorkMode.ANIMATE||n.bone)result.add(n);
         if(!collapsed.contains(n))for(Node c:n.children)visibleBones(c,result);
     }
     private boolean hasBoneChildren(Node n){
-        for(Node c:n.children)if(c.bone||hasBoneChildren(c))return true;
+        for(Node c:n.children)if(workMode!=WorkMode.ANIMATE||c.bone||hasBoneChildren(c))return true;
         return false;
     }
     private void checker(){
@@ -610,6 +634,232 @@ final class BoneEditor {
         });
         return 289;
     }
+    private void switchWork(WorkMode m){
+        finishGizmo(false);finishPaint();playing=false;preview=false;proposed=null;graph=false;workMode=m;clearKey();
+        if(m==WorkMode.ANIMATE&&selected!=null&&!selected.bone)selected=null;
+        if(m==WorkMode.MODEL){property=mode;if(selected!=null)name.setText(selected.base.name);}
+        else if(clip!=null)name.setText(clip.name);
+        refreshFields();
+    }
+    private void rebuild(){
+        String id=selected==null?null:selected.base.identifier;
+        roots.clear();bones.clear();mesh.boxList.clear();
+        mesh.textureWidth=project.textureWidth;mesh.textureHeight=project.textureHeight;
+        for(CubeInfo c:project.cubes)roots.add(node(c,0));for(CubeGroup g:project.cubeGroups)addGroup(g);
+        selected=id==null?null:findNode(id);if(selected!=null&&!project.getAllCubes().contains(selected.base))selected=null;
+        if(attachedBone!=null&&!project.getAllCubes().contains(attachedBone.base))attachedBone=null;
+        project.cubeCount=project.getAllCubes().size();refreshFields();
+    }
+    private Node findNode(String id){return nodeCache.get(id);}
+    private List<CubeInfo> container(CubeInfo c){
+        if(project.cubes.contains(c))return project.cubes;
+        for(CubeInfo parent:project.getAllCubes())if(parent.getChildren().contains(c))return parent.getChildren();
+        return groupContainer(project.cubeGroups,c);
+    }
+    private List<CubeInfo> groupContainer(List<CubeGroup> gs,CubeInfo c){
+        for(CubeGroup g:gs){if(g.cubes.contains(c))return g.cubes;List<CubeInfo> r=groupContainer(g.cubeGroups,c);if(r!=null)return r;}return null;
+    }
+    private void visibility(Node n){
+        if(n==null)return;CubeInfo c=n.base;boolean old=c.hidden;
+        c.hidden=!old;dirty=true;history.record(()->c.hidden=old,()->c.hidden=!old);
+    }
+    private void showAll(){
+        List<CubeInfo> hidden=new ArrayList<>();for(CubeInfo c:project.getAllCubes())if(c.hidden){hidden.add(c);c.hidden=false;}
+        if(hidden.isEmpty())return;dirty=true;history.record(()->hidden.forEach(c->c.hidden=true),()->hidden.forEach(c->c.hidden=false));
+    }
+    private double[] propertyValues(CubeInfo c){
+        switch(property){
+            case 0:return c.position.clone();case 1:return c.rotation.clone();case 2:return c.scale.clone();
+            case 3:return new double[]{c.dimensions[0],c.dimensions[1],c.dimensions[2]};
+            case 4:return c.offset.clone();case 5:return new double[]{c.txOffset[0],c.txOffset[1],0};
+            case 6:return new double[]{c.mcScale,0,0};default:return new double[]{c.opacity,0,0};
+        }
+    }
+    private void writeProperty(CubeInfo c,int prop,double[] v){
+        switch(prop){
+            case 0:c.position=v.clone();break;case 1:c.rotation=v.clone();break;case 2:c.scale=v.clone();break;
+            case 3:for(int i=0;i<3;i++)c.dimensions[i]=(int)Math.round(v[i]);break;case 4:c.offset=v.clone();break;
+            case 5:for(int i=0;i<2;i++)c.txOffset[i]=(int)Math.round(v[i]);break;case 6:c.mcScale=v[0];break;case 7:c.opacity=v[0];break;
+        }
+        rebuild();
+    }
+    private void applyProperty(){
+        if(selected==null)return;CubeInfo c=selected.base;int prop=property;
+        try{
+            double[] old=propertyValues(c),v=preview&&proposed!=null&&prop<=2?proposed.clone():new double[3];
+            if(!preview||proposed==null||prop>2)for(int i=0;i<3;i++)v[i]=Double.parseDouble(values[i].getText());
+            for(double d:v)if(!Double.isFinite(d)||Math.abs(d)>100000)throw new IllegalArgumentException();
+            if(prop==2)for(double d:v)if(d<=0)throw new IllegalArgumentException();
+            if(prop==3)for(double d:v)if(d<0||d>2048)throw new IllegalArgumentException();
+            if(prop==5&&(v[0]<0||v[1]<0))throw new IllegalArgumentException();
+            if(prop==7&&(v[0]<0||v[0]>100))throw new IllegalArgumentException();
+            preview=false;proposed=null;
+            if(Arrays.equals(old,v))return;
+            writeProperty(c,prop,v);history.record(()->writeProperty(c,prop,old),()->writeProperty(c,prop,v));dirty=true;
+        }catch(RuntimeException ex){status="Invalid property value";}
+    }
+    private void renameCube(){
+        if(selected==null)return;CubeInfo c=selected.base;String old=c.name,v=name.getText().trim();
+        if(v.isEmpty()||v.equals(old))return;c.name=v;history.record(()->c.name=old,()->c.name=v);dirty=true;
+    }
+    private void mirrorUV(){
+        if(selected==null)return;CubeInfo c=selected.base;boolean old=c.txMirror;c.txMirror=!old;rebuild();
+        history.record(()->{c.txMirror=old;rebuild();},()->{c.txMirror=!old;rebuild();});dirty=true;
+    }
+    private void addCube(boolean bone){
+        CubeInfo c=new CubeInfo(bone?"Bone":"Cube");
+        if(bone){c.dimensions=new int[3];c.metadata.add("srpau:bone");}else c.dimensions=new int[]{4,4,4};
+        CubeInfo parent=selected==null?null:selected.base;
+        List<CubeInfo> list=parent==null?project.cubes:parent.getChildren();c.parentIdentifier=parent==null?null:parent.identifier;
+        list.add(c);rebuild();select(findNode(c.identifier));name.setText(c.name);dirty=true;
+        history.record(()->{list.remove(c);rebuild();},()->{list.add(c);rebuild();});
+    }
+    private void collectIds(CubeInfo c,Set<String> ids){ids.add(c.identifier);for(CubeInfo child:c.getChildren())collectIds(child,ids);}
+    private void deleteCube(){
+        if(selected==null)return;CubeInfo c=selected.base;
+        if(!c.identifier.equals(deleteConfirm)){deleteConfirm=c.identifier;status="Delete again to remove cube, children and tracks.";return;}
+        deleteConfirm="";List<CubeInfo> list=container(c);if(list==null)return;int at=list.indexOf(c);Set<String> ids=new HashSet<>();collectIds(c,ids);
+        Map<Animation,Map<String,ArrayList<AnimationComponent>>> tracks=new IdentityHashMap<>();
+        for(Animation a:project.anims){Map<String,ArrayList<AnimationComponent>> removed=new HashMap<>();for(String id:ids){ArrayList<AnimationComponent> t=a.sets.remove(id);if(t!=null)removed.put(id,t);}tracks.put(a,removed);}
+        list.remove(c);rebuild();dirty=true;
+        history.record(()->{list.add(Math.min(at,list.size()),c);tracks.forEach((a,m)->a.sets.putAll(m));rebuild();},
+            ()->{list.remove(c);tracks.forEach((a,m)->m.keySet().forEach(a.sets::remove));rebuild();});
+    }
+    private void copyCube(){if(selected!=null){clipboard=new Gson().fromJson(new Gson().toJson(selected.base),CubeInfo.class);status="Copied cube hierarchy";}}
+    private void renew(CubeInfo c,String parent){c.identifier=new CubeInfo("id").identifier;c.parentIdentifier=parent;for(CubeInfo child:c.getChildren())renew(child,c.identifier);}
+    private void pasteCube(boolean child,boolean children){
+        if(clipboard==null)return;CubeInfo c=new Gson().fromJson(new Gson().toJson(clipboard),CubeInfo.class);
+        if(!children)c.getChildren().clear();CubeInfo par=child&&selected!=null?selected.base:null;
+        List<CubeInfo> list=par==null?project.cubes:par.getChildren();renew(c,par==null?null:par.identifier);list.add(c);rebuild();select(findNode(c.identifier));dirty=true;
+        history.record(()->{list.remove(c);rebuild();},()->{list.add(c);rebuild();});
+    }
+    private void duplicate(){if(workMode==WorkMode.ANIMATE){if(clip==null)return;Animation a=new Gson().fromJson(new Gson().toJson(clip),Animation.class);a.identifier=new Animation("id").identifier;
+        String base=a.name+" copy";a.name=base;for(int i=2;hasName(a.name);i++)a.name=base+" "+i;Animation prev=clip;project.anims.add(a);choose(a);dirty=true;
+        history.record(()->{project.anims.remove(a);choose(prev);},()->{project.anims.add(a);choose(a);});}
+        else{copyCube();pasteCube(false,true);}}
+    private void deleteCurrent(){if(workMode!=WorkMode.ANIMATE){deleteCube();return;}if(clip==null)return;
+        Animation a=clip;if(!a.identifier.equals(deleteConfirm)){deleteConfirm=a.identifier;status="Delete again to remove clip.";return;}deleteConfirm="";
+        int i=project.anims.indexOf(a);project.anims.remove(a);choose(project.anims.isEmpty()?null:project.anims.get(Math.min(i,project.anims.size()-1)));dirty=true;
+        history.record(()->{project.anims.add(Math.min(i,project.anims.size()),a);choose(a);},()->{project.anims.remove(a);choose(project.anims.isEmpty()?null:project.anims.get(0));});
+    }
+    private int studioTexture(){
+        if(project.bufferedTexture==null)return -1;
+        if(upgradedTexture==null) {upgradedTexture=new net.minecraft.client.renderer.texture.DynamicTexture(project.bufferedTexture);textureDirty=false;}
+        else if(textureDirty){int[] data=upgradedTexture.getTextureData();java.awt.image.BufferedImage im=project.bufferedTexture;
+            if(data.length!=im.getWidth()*im.getHeight()){upgradedTexture.deleteGlTexture();upgradedTexture=new net.minecraft.client.renderer.texture.DynamicTexture(im);}
+            else{im.getRGB(0,0,im.getWidth(),im.getHeight(),data,0,im.getWidth());upgradedTexture.updateDynamicTexture();}
+            textureDirty=false;
+        }
+        return upgradedTexture.getGlTextureId();
+    }
+    private boolean paintImage(){
+        if(project.textureWidth<1||project.textureHeight<1||project.textureWidth>2048||project.textureHeight>2048){status="Texture dimensions unsupported";return false;}
+        if(project.bufferedTexture==null){project.bufferedTexture=new java.awt.image.BufferedImage(project.textureWidth,project.textureHeight,java.awt.image.BufferedImage.TYPE_INT_ARGB);textureDirty=true;}
+        return true;
+    }
+    private void drawPaint(){
+        panelTitle("TEXTURE",left,bottom,right-left);
+        java.awt.image.BufferedImage im=project.bufferedTexture;if(im==null){text("Click canvas to create texture",left+8,bottom+24,MUTED,right-left-16);}
+        int iw=im==null?project.textureWidth:im.getWidth(),ih=im==null?project.textureHeight:im.getHeight();if(iw<1||ih<1)return;
+        double scale=Math.min((right-left-12)/(double)iw,(h-bottom-25)/(double)ih);if(scale<=0)return;
+        paintW=Math.max(1,(int)(iw*scale));paintH=Math.max(1,(int)(ih*scale));paintX=left+(right-left-paintW)/2;paintY=bottom+19;
+        for(int y=0;y<paintH;y+=6)for(int x=0;x<paintW;x+=6)Gui.drawRect(paintX+x,paintY+y,paintX+Math.min(paintW,x+6),paintY+Math.min(paintH,y+6),((x/6+y/6)&1)==0?0xff43434a:0xff282830);
+        int tex=studioTexture();
+        if(tex!=-1){GlStateManager.enableTexture2D();GlStateManager.enableBlend();GlStateManager.color(1,1,1,1);GlStateManager.bindTexture(tex);
+            Gui.drawModalRectWithCustomSizedTexture(paintX,paintY,0,0,paintW,paintH,paintW,paintH);}
+        if(selected!=null){CubeInfo c=selected.base;int u=c.txOffset[0],v=c.txOffset[1],ww=2*(c.dimensions[0]+c.dimensions[2]),hh=c.dimensions[1]+c.dimensions[2];
+            int x=paintX+(int)(u*scale),y=paintY+(int)(v*scale),xx=paintX+(int)((u+ww)*scale),yy=paintY+(int)((v+hh)*scale);
+            if(x>=paintX&&y>=paintY&&xx<=paintX+paintW&&yy<=paintY+paintH){Gui.drawRect(x,y,xx,y+1,ACCENT);Gui.drawRect(x,yy-1,xx,yy,ACCENT);Gui.drawRect(x,y,x+1,yy,ACCENT);Gui.drawRect(xx-1,y,xx,yy,ACCENT);}}
+    }
+    private int[] atlasPixel(int x,int y){
+        if(x<paintX||y<paintY||x>=paintX+paintW||y>=paintY+paintH||paintW<=0||paintH<=0)return null;
+        int w=project.bufferedTexture==null?project.textureWidth:project.bufferedTexture.getWidth(),h=project.bufferedTexture==null?project.textureHeight:project.bufferedTexture.getHeight();
+        return new int[]{(x-paintX)*w/paintW,(y-paintY)*h/paintH};
+    }
+    private void beginPaint(int[] uv){
+        if(uv==null||!paintImage())return;java.awt.image.BufferedImage im=project.bufferedTexture;int x=uv[0],y=uv[1];
+        if(x<0||y<0||x>=im.getWidth()||y>=im.getHeight())return;
+        if(paintTool==StudioPaint.Tool.PICK){paintColor=im.getRGB(x,y);colorField.setText(String.format(Locale.ROOT,"%08X",paintColor));return;}
+        paintBefore=StudioPaint.copy(im,im.getWidth(),im.getHeight());paintDragging=true;paintStartX=paintLastX=x;paintStartY=paintLastY=y;
+        if(paintTool==StudioPaint.Tool.FILL){StudioPaint.fill(im,x,y,paintColor);textureDirty=true;finishPaint();}
+        else paintTo(uv);
+    }
+    private void paintTo(int[] uv){
+        if(!paintDragging||uv==null)return;java.awt.image.BufferedImage im=project.bufferedTexture;int x=uv[0],y=uv[1];
+        if(paintTool==StudioPaint.Tool.LINE||paintTool==StudioPaint.Tool.RECT){
+            im=StudioPaint.copy(paintBefore,paintBefore.getWidth(),paintBefore.getHeight());project.bufferedTexture=im;
+            if(paintTool==StudioPaint.Tool.LINE)StudioPaint.line(im,paintStartX,paintStartY,x,y,paintColor,brushSize,false,paintMirror);
+            else{StudioPaint.line(im,paintStartX,paintStartY,x,paintStartY,paintColor,brushSize,false,paintMirror);
+                StudioPaint.line(im,x,paintStartY,x,y,paintColor,brushSize,false,paintMirror);StudioPaint.line(im,x,y,paintStartX,y,paintColor,brushSize,false,paintMirror);StudioPaint.line(im,paintStartX,y,paintStartX,paintStartY,paintColor,brushSize,false,paintMirror);}
+        }else if(x!=paintLastX||y!=paintLastY||!textureDirty)StudioPaint.line(im,paintLastX,paintLastY,x,y,paintColor,brushSize,paintTool==StudioPaint.Tool.ERASER,paintMirror);
+        paintLastX=x;paintLastY=y;textureDirty=true;
+    }
+    private void setTexture(java.awt.image.BufferedImage im){project.bufferedTexture=im==null?null:StudioPaint.copy(im,im.getWidth(),im.getHeight());textureDirty=true;}
+    private void finishPaint(){
+        if(!paintDragging)return;paintDragging=false;java.awt.image.BufferedImage before=paintBefore,after=StudioPaint.copy(project.bufferedTexture,project.bufferedTexture.getWidth(),project.bufferedTexture.getHeight());paintBefore=null;
+        history.record(()->setTexture(before),()->setTexture(after));dirty=true;
+    }
+    private void clearTexture(){
+        java.awt.image.BufferedImage old=project.bufferedTexture;if(old==null)return;
+        if(!deleteConfirm.equals("texture")){deleteConfirm="texture";status="Clear again to remove texture";return;}deleteConfirm="";setTexture(null);history.record(()->setTexture(old),()->setTexture(null));dirty=true;
+    }
+    private void drawModelTools(){
+        panelTitle("MODEL",0,23,left);
+        button(5,43,51,16,"+ Cube",false,()->addCube(false));button(59,43,51,16,"+ Bone",false,()->addCube(true));
+        button(5,62,51,16,"Copy",false,this::copyCube);button(59,62,51,16,"Paste",false,()->pasteCube(true,true));
+        button(5,81,51,16,"Delete",false,this::deleteCube);button(59,81,51,16,"Mirror UV",false,this::mirrorUV);
+        panelTitle("PROPERTIES",0,102,left);name.x=5;name.y=123;name.drawTextBox();
+        button(5,143,80,16,"Rename",false,this::renameCube);
+        button(5,165,left-10,16,PROPERTIES[property],false,()->{property=(property+1)%PROPERTIES.length;if(property<3)mode=property;preview=false;refreshFields();});
+        for(int i=0;i<3;i++){int y=187+i*21;values[i].x=24;values[i].y=y;values[i].drawTextBox();text("XYZ".substring(i,i+1),6,y+4,MUTED,15);}
+        button(5,253,80,16,"Apply value",false,this::applyProperty);
+    }
+    private void drawPaintTools(){
+        panelTitle("PAINT",0,23,left);int i=0;
+        for(StudioPaint.Tool tool:StudioPaint.Tool.values()){int y=43+(i/2)*19,x=5+(i%2)*53;i++;button(x,y,51,16,tool.name(),paintTool==tool,()->paintTool=tool);}
+        colorField.x=5;colorField.y=103;colorField.drawTextBox();Gui.drawRect(92,103,109,119,paintColor);
+        for(int k=0;k<palette.length;k++){final int col=palette[k];int x=5+(k%5)*21,y=124+(k/5)*19;Gui.drawRect(x,y,x+17,y+16,col);controls.add(new Control(x,y,17,16,()->{paintColor=col;colorField.setText(String.format(Locale.ROOT,"%08X",col));}));}
+        button(5,166,51,16,"Size "+brushSize,false,()->brushSize=brushSize%8+1);
+        button(59,166,51,16,"Mirror",paintMirror,()->paintMirror=!paintMirror);
+        button(5,187,103,16,"Clear texture",false,this::clearTexture);
+    }
+    private void drawShortcuts(int mx,int my){
+        Gui.drawRect(0,0,w,h,BG);text("CHANGE KEYBINDS",10,9,ACCENT,w-20);
+        button(w-66,4,60,17,"Done",false,()->{shortcutPanel=false;captureShortcut=null;shortcuts.clear();});
+        button(8,27,70,16,"Reset all",false,()->{shortcuts.reset();shortcuts.save();captureShortcut=null;});
+        text(captureShortcut==null?shortcutMessage:"Hold combination, then release a key",84,31,MUTED,w-90);
+        int rows=Math.max(1,(h-66)/18);StudioKeys.Action[] actions=StudioKeys.Action.values();
+        shortcutScroll=Math.max(0,Math.min(actions.length-rows,shortcutScroll));
+        for(int i=shortcutScroll;i<actions.length&&i<shortcutScroll+rows;i++){StudioKeys.Action a=actions[i];int y=49+(i-shortcutScroll)*18;
+            int col=Math.max(90,w/3);text(a.label,9,y+4,FG,col-10);text("Default: "+shortcuts.defaults(a),col,y+4,MUTED,Math.max(40,w/4));
+            int x=Math.max(col+60,w/2+30),bw=Math.max(30,w-x-52);
+            button(x,y,bw,16,captureShortcut==a?"Press keys...":shortcuts.label(a),captureShortcut==a,()->{captureShortcut=a;shortcutMessage="";shortcuts.clear();});
+            button(w-48,y,42,16,"Clear",false,()->{shortcuts.assign(a,Collections.emptySet());captureShortcut=null;});
+        }
+        int wheel=Mouse.getDWheel();if(wheel!=0)shortcutScroll-=Integer.signum(wheel)*3;
+        boolean l=Mouse.isButtonDown(0);if(l&&!leftDown)for(Control c:controls)if(c.contains(mx,my)){c.action.run();break;}
+        leftDown=l;
+    }
+    private void openShortcuts(){finishGizmo(false);finishPaint();playing=false;shortcutPanel=true;captureShortcut=null;shortcuts.clear();name.setFocused(false);colorField.setFocused(false);for(GuiTextField f:values)f.setFocused(false);}
+    private void nativeAction(int id){
+        finishPaint();if(!commitProject())return;
+        BoneEditorEvents.close();
+        me.ichun.mods.tabula.client.gui.window.WindowTopDock dock=new me.ichun.mods.tabula.client.gui.window.WindowTopDock(workspace,workspace.width,20);
+        for(me.ichun.mods.ichunutil.client.gui.window.element.Element e:dock.elements)if(e.id==id){dock.elementTriggered(e);break;}
+    }
+    private boolean commitProject(){
+        if(!dirty)return true;ProjectInfo current=workspace.getOpenProject();
+        if(current==null||!projectId.equals(current.identifier)){status="Original project changed";return false;}
+        Tabula.proxy.tickHandlerClient.mainframe.overrideProject(projectId,project.getAsJson(),project.bufferedTexture);dirty=false;return true;
+    }
+    private void drawMenu(int mx,int my){
+        Gui.drawRect(0,0,w,h,BG);text("PROJECT / TABULA ACTIONS",10,9,ACCENT,w-20);button(w-65,4,60,17,"Back",false,()->menuPanel=false);
+        String[] names={"New","Open","Save","Save as","Project properties","Import project","Import Minecraft","Export","Ghost model","Auto UV layout","Theme","Settings","Credits","Working directory","Exit"};
+        int[] ids={0,1,2,3,9,4,5,6,23,22,18,19,8,-2,14};
+        int columns=Math.max(2,w/105),cw=(w-12)/columns;
+        for(int i=0;i<names.length;i++){final int id=ids[i];button(6+(i%columns)*cw,28+(i/columns)*21,cw-4,18,names[i],false,()->nativeAction(id));}
+        boolean l=Mouse.isButtonDown(0);if(l&&!leftDown)for(Control c:controls)if(c.contains(mx,my)){c.action.run();break;}leftDown=l;
+    }
     private void panelTitle(String title,int x,int y,int width){
         Gui.drawRect(x,y,x+width,y+17,0xff292c34);text(title,x+6,y+5,MUTED,width-12);
     }
@@ -618,11 +868,14 @@ final class BoneEditor {
         left=Math.min(200,Math.max(116,w*23/100));right=w-Math.min(175,Math.max(110,w/5));
         bottom=Math.max(top+85,h-Math.max(110,h*34/100));
         controls.clear();hits.clear();keyMarkers.clear();gizmo=null;
+        if(shortcutPanel){drawShortcuts(mx,my);return;}
+        if(menuPanel){drawMenu(mx,my);return;}
         Gui.drawRect(0,0,w,h,BG);
         Gui.drawRect(0,0,w,22,PANEL);
         Gui.drawRect(0,23,left,h,PANEL);Gui.drawRect(right,23,w,h,PANEL);
         Gui.drawRect(left,23,right,top,0xff262932);
-        text("SRP | ANIMATE",6,7,ACCENT,105);
+        button(3,3,42,16,"File",false,()->menuPanel=true);
+        button(48,3,49,16,"Binds",false,this::openShortcuts);
         button(w-144,3,72,16,"Apply & back",false,this::apply);
         button(w-68,3,64,16,"Cancel",false,()->{if(!dirty||status.equals("Cancel again to discard all changes."))BoneEditorEvents.close();else status="Cancel again to discard all changes.";});
         if(w>=380){
@@ -630,6 +883,7 @@ final class BoneEditor {
             button(154,3,39,16,"Redo",history.canRedo(),()->historyStep(true));
             text(dirty?"Unsaved edits":"Native Tabula project",200,7,MUTED,Math.max(0,w-350));
         }else text(dirty?"Unsaved edits":"Native Tabula project",115,7,MUTED,Math.max(0,w-265));
+        if(workMode==WorkMode.MODEL)drawModelTools();else if(workMode==WorkMode.PAINT)drawPaintTools();else{
         panelTitle("ANIMATIONS",0,23,left);
         button(5,43,24,16,"+",false,this::newClip);
         button(32,43,45,16,"Rename",false,this::rename);
@@ -656,10 +910,11 @@ final class BoneEditor {
         }
         button(5,keyPanel+135,68,17,"Set key",preview,this::keyframe);
         button(5,keyPanel+155,80,16,"Auto key",autoKey,()->autoKey=!autoKey);
-        panelTitle("BONE",right,23,w-right);
+        }
+        panelTitle("OUTLINER",right,23,w-right);
         text(boneName(selected),right+6,46,FG,w-right-12);
-        text("Pivot / parent transform",right+6,60,MUTED,w-right-12);
-        int outlinerTop=attachmentPanel();
+        button(right+5,58,49,16,"Hide",false,()->visibility(selected));button(right+57,58,48,16,"Show all",false,this::showAll);
+        int outlinerTop=workMode==WorkMode.ANIMATE?Math.max(80,attachmentPanel()):80;
         panelTitle("OUTLINER",right,outlinerTop,w-right);
         List<Node> visible=new ArrayList<>();
         for(Node root:roots)visibleBones(root,visible);
@@ -672,19 +927,21 @@ final class BoneEditor {
                 text(collapsed.contains(n)?">":"v",x,y+3,MUTED,8);
                 controls.add(new Control(x,y,10,13,()->{if(!collapsed.add(n))collapsed.remove(n);}));
             }
-            Gui.drawRect(x+11,y+4,x+19,y+10,0xff88b6db);
-            text(boneName(n),x+22,y+3,n==selected?ACCENT:FG,w-x-24);
-            controls.add(new Control(x+10,y,Math.max(0,w-x-10),13,()->select(n)));
+            Gui.drawRect(x+11,y+4,x+19,y+10,n.base.hidden?0xff555555:0xff88b6db);
+            controls.add(new Control(x+10,y,11,13,()->visibility(n)));
+            text(boneName(n),x+22,y+3,n.base.hidden?MUTED:n==selected?ACCENT:FG,w-x-24);
+            controls.add(new Control(x+21,y,Math.max(0,w-x-21),13,()->{select(n);if(workMode==WorkMode.MODEL)name.setText(n.base.name);}));
         }
         checker();
-        if(graph)drawGraph();else renderModel(partial,mx,my);
-        button(left+4,25,37,15,"Move",mode==0,()->setMode(0));
-        button(left+44,25,49,15,"Rotate",mode==1,()->setMode(1));
-        button(left+96,25,40,15,"Scale",mode==2,()->setMode(2));
-        button(left+139,25,29,15,"Fit",false,this::fit);
-        if(right-left>=223)button(left+172,25,48,15,graph?"Model":"Graph",graph,()->{endGraph(false);graph=!graph;});
-        if(!graph)text("RMB orbit | wheel zoom",left+5,bottom-12,MUTED,right-left-10);
-        drawTimeline();
+        if(graph&&workMode==WorkMode.ANIMATE)drawGraph();else renderModel(partial,mx,my);
+        int slot=Math.max(22,(right-left-5)/6);
+        button(left+2,25,slot,15,"Model",workMode==WorkMode.MODEL,()->switchWork(WorkMode.MODEL));
+        button(left+2+slot,25,slot,15,"Paint",workMode==WorkMode.PAINT,()->switchWork(WorkMode.PAINT));
+        button(left+2+slot*2,25,slot,15,"Animate",workMode==WorkMode.ANIMATE,()->switchWork(WorkMode.ANIMATE));
+        button(left+2+slot*3,25,slot,15,modeName(),false,()->setMode((mode+1)%3));
+        button(left+2+slot*4,25,slot,15,"Fit",false,this::fit);
+        if(workMode==WorkMode.ANIMATE)button(left+2+slot*5,25,slot,15,graph?"View":"Graph",graph,()->{endGraph(false);graph=!graph;});
+        if(workMode==WorkMode.ANIMATE)drawTimeline();else if(workMode==WorkMode.PAINT)drawPaint();else{panelTitle("MODEL / UV",left,bottom,right-left);text("Select a cube or bone to edit its properties.",left+6,bottom+24,MUTED,right-left-12);}
         text(status,5,h-11,MUTED,left-10);
         input(mx,my,timelineTop,timelineX(),timelineWidth());
     }
@@ -770,7 +1027,7 @@ final class BoneEditor {
             }
         }
         int pos=timeX(frame);if(pos>=tx&&pos<right){Gui.drawRect(pos,ty,pos+1,timelineEnd,ACCENT);Gui.drawRect(pos-3,ty,pos+4,ty+4,ACCENT);}
-        text(dragKey&&dragKeyTarget>=0?"Move key to tick "+dragKeyTarget:"Drag keys | Shift+arrows: nudge | Wheel: zoom",left+5,h-11,MUTED,right-left-10);
+        text(dragKey&&dragKeyTarget>=0?"Move key to tick "+dragKeyTarget:"",left+5,h-11,MUTED,right-left-10);
     }
     private double step(){return mode==0?.5:mode==1?5:.05;}
     private boolean viewport(int x,int y){return x>=left&&x<right&&y>=top&&y<bottom;}
@@ -790,12 +1047,15 @@ final class BoneEditor {
         }
         if(gizmoDrag==null&&!dragKey&&r&&rightDown&&viewport(mx,my)){yaw+=(mx-lastX)*.6F;pitch=Math.max(-89,Math.min(89,pitch+(my-lastY)*.6F));}
         if(l&&!leftDown){
-            boolean field=name.mouseClicked(mx,my,0);for(GuiTextField v:values)field|=v.mouseClicked(mx,my,0);
+            boolean field=false;
+            if(workMode==WorkMode.PAINT)field=colorField.mouseClicked(mx,my,0);
+            else{field=name.mouseClicked(mx,my,0);for(GuiTextField v:values)field|=v.mouseClicked(mx,my,0);}
             for(GuiTextField f:attachmentFields){if(attachedBone!=null&&attachmentSettings)field|=f.mouseClicked(mx,my,0);else f.setFocused(false);}
             if(!field){
                 boolean clicked=false;
                 for(Control c:controls)if(c.contains(mx,my)){c.action.run();clicked=true;break;}
-                if(!clicked&&mx>=tx&&mx<right&&my>=ty&&my<timelineEnd){if(!beginKeyDrag(mx,my)){dragTimeline=true;seek(timeAt(mx));}}
+                if(!clicked&&workMode==WorkMode.PAINT&&atlasPixel(mx,my)!=null){beginPaint(atlasPixel(mx,my));clicked=true;}
+                if(!clicked&&workMode==WorkMode.ANIMATE&&mx>=tx&&mx<right&&my>=ty&&my<timelineEnd){if(!beginKeyDrag(mx,my)){dragTimeline=true;seek(timeAt(mx));}}
                 else if(!clicked&&!graph&&viewport(mx,my)&&!beginGizmo(mx,my)){
                     Node best=null;double depth=Double.NEGATIVE_INFINITY;
                     for(CubeHit hit:hits){double z=hit.depthAt(mx,my);if(z>depth){depth=z;best=hit.owner;}}
@@ -803,49 +1063,47 @@ final class BoneEditor {
                 }
             }
         }else if(l&&leftDown){
-            if(graphHandle>=0)dragGraph(mx,my);
+            if(paintDragging)paintTo(atlasPixel(mx,my));
+            else if(graphHandle>=0)dragGraph(mx,my);
             else if(dragKey)updateKeyDrag(mx);
             else if(dragTimeline)seek(timeAt(mx));
             if(gizmoDrag!=null)updateGizmo(mx,my);
         }
-        if(!l){if(graphHandle>=0)endGraph(true);if(dragKey&&leftDown){updateKeyDrag(mx);finishKeyDrag();}dragTimeline=false;finishGizmo(true);}
+        if(!l){finishPaint();if(graphHandle>=0)endGraph(true);if(dragKey&&leftDown){updateKeyDrag(mx);finishKeyDrag();}dragTimeline=false;finishGizmo(true);}
         leftDown=l;rightDown=r;lastX=mx;lastY=my;
     }
-    void key(char c,int k){
-        if(k==Keyboard.KEY_ESCAPE){
-            if(graphHandle>=0){endGraph(false);return;}
-            if(graph){graph=false;return;}
-            if(dragKey){dragKey=false;dragKeyMoved=false;dragKeyTarget=-1;return;}
-            if(gizmoDrag!=null){finishGizmo(false);return;}
-            if(dirty){status="Use Apply & back, or Cancel twice to discard.";}else BoneEditorEvents.close();
+    void key(char c,int k,boolean pressed){
+        SortedSet<Integer> chord=shortcuts.event(k,pressed);
+        if(shortcutPanel){
+            if(captureShortcut!=null&&chord!=null){StudioKeys.Action conflict=shortcuts.conflict(captureShortcut,chord);
+                if(conflict!=null)shortcutMessage="Already assigned: "+conflict.label;
+                else{shortcuts.assign(captureShortcut,chord);shortcutMessage="Saved "+captureShortcut.label;captureShortcut=null;}}
             return;
         }
-        if(net.minecraft.client.gui.GuiScreen.isCtrlKeyDown()){
-            if(k==Keyboard.KEY_Z){historyStep(net.minecraft.client.gui.GuiScreen.isShiftKeyDown());return;}
-            if(k==Keyboard.KEY_Y){historyStep(true);return;}
+        if(menuPanel)return;
+        if(pressed){
+            if(workMode==WorkMode.PAINT&&colorField.isFocused()){if(k==Keyboard.KEY_RETURN){try{paintColor=(int)Long.parseLong(colorField.getText().replace("#",""),16);}catch(RuntimeException ignored){}colorField.setFocused(false);}else colorField.textboxKeyTyped(c,k);return;}
+            if(attachedBone!=null&&attachmentSettings&&workMode==WorkMode.ANIMATE)for(GuiTextField f:attachmentFields)if(f.isFocused()){
+                if(k==Keyboard.KEY_RETURN){try{readAttachment();}catch(RuntimeException ignored){}refreshAttachmentFields();f.setFocused(false);}else if(f.textboxKeyTyped(c,k))try{readAttachment();}catch(RuntimeException ignored){}return;}
+            if(name.isFocused()){if(k==Keyboard.KEY_RETURN){if(workMode==WorkMode.MODEL)renameCube();else rename();name.setFocused(false);}else name.textboxKeyTyped(c,k);return;}
+            for(GuiTextField v:values)if(v.isFocused()){if(k==Keyboard.KEY_RETURN){keyframe();v.setFocused(false);}else{v.textboxKeyTyped(c,k);if(workMode==WorkMode.ANIMATE)try{proposed=readFields();preview=true;playing=false;}catch(RuntimeException ignored){}}return;}
+            return;
         }
+        if(name.isFocused()||colorField.isFocused())return;for(GuiTextField v:values)if(v.isFocused())return;
+        for(GuiTextField v:attachmentFields)if(v.isFocused())return;
+        StudioKeys.Action a=shortcuts.match(chord);if(a==null)return;
+        if(a==StudioKeys.Action.EXIT){if(graphHandle>=0)endGraph(false);else if(graph)graph=false;else if(gizmoDrag!=null)finishGizmo(false);else if(!dirty)BoneEditorEvents.close();else status="Apply or cancel to close.";return;}
         if(gizmoDrag!=null||dragKey||graphHandle>=0)return;
-        if(attachedBone!=null&&attachmentSettings)for(GuiTextField f:attachmentFields)if(f.isFocused()){
-            if(k==Keyboard.KEY_RETURN){try{readAttachment();}catch(RuntimeException ignored){}refreshAttachmentFields();f.setFocused(false);}
-            else if(f.textboxKeyTyped(c,k))try{readAttachment();}catch(RuntimeException ignored){}
-            return;
+        switch(a){
+            case MOVE:setMode(0);break;case ROTATE:setMode(1);break;case SCALE:setMode(2);break;case X:axis=0;break;case Y:axis=1;break;case Z:axis=2;break;
+            case PLAY:if(workMode==WorkMode.ANIMATE)togglePlayback();break;case KEY:keyframe();break;
+            case PREV:seek(frame-1);break;case NEXT:seek(frame+1);break;case NUDGE_LEFT:moveKey(keyTick-1);break;case NUDGE_RIGHT:moveKey(keyTick+1);break;
+            case UNDO:historyStep(false);break;case REDO:case REDO_ALT:historyStep(true);break;case GRAPH:if(workMode==WorkMode.ANIMATE)graph=!graph;break;
+            case HIDE:visibility(selected);break;case SHOW_ALL:showAll();break;case MODEL:switchWork(WorkMode.MODEL);break;case PAINT:switchWork(WorkMode.PAINT);break;case ANIMATE:switchWork(WorkMode.ANIMATE);break;
+            case FIT:fit();break;case SAVE:nativeAction(2);break;case COPY:copyCube();break;case CUT:copyCube();deleteCube();break;case PASTE:pasteCube(true,true);break;
+            case DELETE:deleteCurrent();break;case DUPLICATE:duplicate();break;case REDUCE:reduceChannel();break;case REDUCE_ALL:reduceClip();break;case EASE:cycleEase();break;
+            case SHORTCUTS:openShortcuts();break;case NEW_CUBE:addCube(false);break;case NEW_BONE:addCube(true);break;
         }
-        if(name.isFocused()){if(k==Keyboard.KEY_RETURN){rename();name.setFocused(false);}else name.textboxKeyTyped(c,k);return;}
-        for(GuiTextField v:values)if(v.isFocused()){
-            if(k==Keyboard.KEY_RETURN){keyframe();v.setFocused(false);}
-            else if(v.textboxKeyTyped(c,k))try{proposed=readFields();preview=true;playing=false;}catch(RuntimeException ignored){}
-            return;
-        }
-        if(k==Keyboard.KEY_F6){graph=!graph;return;}
-        if(k==Keyboard.KEY_G)setMode(0);else if(k==Keyboard.KEY_R)setMode(1);else if(k==Keyboard.KEY_S)setMode(2);
-        else if(k==Keyboard.KEY_X)axis=0;else if(k==Keyboard.KEY_Y)axis=1;else if(k==Keyboard.KEY_Z)axis=2;
-        else if(k==Keyboard.KEY_LEFT||k==Keyboard.KEY_RIGHT){
-            int delta=k==Keyboard.KEY_LEFT?-1:1;
-            if(net.minecraft.client.gui.GuiScreen.isShiftKeyDown()&&keyTick>=0)moveKey(keyTick+delta);
-            else seek(frame+delta);
-        }
-        else if(k==Keyboard.KEY_SPACE)togglePlayback();
-        else if(k==Keyboard.KEY_RETURN)keyframe();
     }
     private void fit(){
         double[] bounds={Double.POSITIVE_INFINITY,Double.POSITIVE_INFINITY,Double.POSITIVE_INFINITY,Double.NEGATIVE_INFINITY,Double.NEGATIVE_INFINITY,Double.NEGATIVE_INFINITY};
@@ -875,9 +1133,7 @@ final class BoneEditor {
         double size=Math.min(right-left,bottom-top)*.72/extent*zoom;
         double vx=(left+right)/2D,vy=(top+bottom)/2D;
         Mat view=Mat.translate(vx,vy,0).mul(Mat.scale(size,size,size)).mul(Mat.rx(pitch)).mul(Mat.ry(yaw)).mul(Mat.translate(-cx,-cy,-cz)).mul(projectScale());
-        if(project.bufferedTexture!=null&&project.metadata.contains(AdventurerBends.MARK)&&upgradedTexture==null)
-            upgradedTexture=new net.minecraft.client.renderer.texture.DynamicTexture(project.bufferedTexture);
-        int texture=upgradedTexture!=null?upgradedTexture.getGlTextureId():workspace.windowTexture.imageId;
+        int texture=studioTexture();
         boolean textured=texture!=-1;
         int sx=(int)(left*mc.displayWidth/(double)w),sy=(int)((h-bottom)*mc.displayHeight/(double)h);
         int sw=(int)((right-left)*mc.displayWidth/(double)w),sh=(int)((bottom-top)*mc.displayHeight/(double)h);
@@ -1036,7 +1292,7 @@ final class BoneEditor {
         return p;
     }
     private boolean beginGizmo(int mx,int my){
-        if(gizmo==null||selected==null||clip==null)return false;
+        if(gizmo==null||selected==null||workMode==WorkMode.PAINT||(workMode==WorkMode.ANIMATE&&clip==null)||(workMode==WorkMode.MODEL&&property>2))return false;
         TransformGizmo.Pick pick=visibleGizmo(mx,my);
         if(pick==null)return false;
         if(playing){playing=false;refreshFields();}
@@ -1065,7 +1321,7 @@ final class BoneEditor {
             preview=dragOriginalPreview;proposed=preview?dragOriginal.clone():null;
             if(preview)for(int i=0;i<3;i++)values[i].setText(String.format(Locale.ROOT,"%.4f",proposed[i]));
             else refreshFields();
-        }else if(gizmoChanged&&autoKey)keyframe();
+        }else if(gizmoChanged&&(workMode==WorkMode.MODEL||autoKey))keyframe();
         else if(!gizmoChanged){preview=dragOriginalPreview;proposed=preview?dragOriginal.clone():null;}
         gizmoChanged=false;dragOriginal=null;
     }
@@ -1087,8 +1343,8 @@ final class BoneEditor {
         if(n==selected&&preview&&proposed!=null)System.arraycopy(proposed,0,channel(n),0,3);
         CubeInfo p=n.pose;
         Mat local=parent.mul(Mat.local(p));
-        if(n==selected&&!p.hidden)makeGizmo(parent,p);
-        if(n.bone)owner=n;
+        if(n==selected&&!p.hidden&&workMode!=WorkMode.PAINT&&(workMode!=WorkMode.MODEL||property<=2))makeGizmo(parent,p);
+        if(n.bone||workMode!=WorkMode.ANIMATE)owner=n;
         GlStateManager.pushMatrix();
         try{
             GlStateManager.translate(p.position[0],p.position[1],p.position[2]);
@@ -1108,7 +1364,7 @@ final class BoneEditor {
                 }
             }
             if(!p.hidden&&textured&&project.metadata.contains(AdventurerBends.MARK))drawElbowSeam(n,time);
-            if(!p.hidden&&n==attachedBone&&attachmentVisible)playerDummy.render(textured);
+            if(workMode==WorkMode.ANIMATE&&!p.hidden&&n==attachedBone&&attachmentVisible)playerDummy.render(textured);
             if(!p.hidden)for(Node c:n.children)renderNode(c,local,owner,time,textured);
         }finally{GlStateManager.popMatrix();}
     }
