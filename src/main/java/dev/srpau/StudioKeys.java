@@ -21,7 +21,7 @@ final class StudioKeys {
         MODEL_TOOLS("Model tools","F5"), PASTE_IN_PLACE("Paste in place","LCONTROL+LSHIFT+V"), PASTE_WITHOUT_CHILDREN("Paste without children",""),
         MODEL_GROUPS("Model groups",""), MIRROR_GEOMETRY("Mirror geometry",""), AUTO_UV("Auto UV layout",""),
         ANIMATION_TOOLS("Animation tools","F4"), DELETE_KEY("Delete animation key","BACK"), MIRROR_KEY("Mirror pasted pose",""), BAKE("Bake channel",""),
-        PROJECTS("Projects","LCONTROL+TAB"), NEW_PROJECT("New project","LCONTROL+N"), OPEN_PROJECT("Open project","LCONTROL+O"), SAVE_AS("Save as","LCONTROL+LSHIFT+S"), EXPORT("Export project",""),
+        PROJECTS("Projects","LCONTROL+TAB"), NEW_PROJECT("New project","LCONTROL+N"), OPEN_PROJECT("Open project","LCONTROL+O"), SAVE_AS("Save as","LCONTROL+LSHIFT+S"), EXPORT("Export project",""), APPEND_CAPTURE("Append native captures","F9"),
         EXIT("Back / cancel","ESCAPE"), REDUCE("Reduce channel",""), REDUCE_ALL("Reduce clip",""),
         EASE("Cycle easing",""), SHORTCUTS("Shortcut settings",""), NEW_CUBE("New cube",""), NEW_BONE("New bone","");
         final String label,defaults;

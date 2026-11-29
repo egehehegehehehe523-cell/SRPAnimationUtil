@@ -42,7 +42,11 @@ public final class ClientHooks {
     private final List<Capture> pending=new ArrayList<>();
     private static final int MAX_PENDING=24;
     private static final long MAX_PENDING_SAMPLES=240000;
+    private static ClientHooks instance;
+    static int pendingCount(){return instance==null?0:instance.pending.size();}
+    static void appendPending(GuiWorkspace workspace){if(instance!=null)try{instance.importNext(workspace);}catch(Exception|LinkageError ex){instance.failed("Studio capture import",ex);}}
     public ClientHooks(){
+        instance=this;
         ClientRegistry.registerKeyBinding(record);
         ClientRegistry.registerKeyBinding(bake);
         ClientRegistry.registerKeyBinding(append);
@@ -216,7 +220,7 @@ public final class ClientHooks {
     @SubscribeEvent
     public void tabulaOverlay(GuiScreenEvent.DrawScreenEvent.Post e){
         if(BoneEditorEvents.isOpen()||!(e.getGui() instanceof GuiWorkspace))return;
-        String s="SRP Animator | automatic model import | "+pending.size()+" manual captures | "+Keyboard.getKeyName(append.getKeyCode())+": append";
+        String s="SRP Animator | automatic model import | "+pending.size()+" manual captures";
         MC.fontRenderer.drawStringWithShadow(s,5,Math.max(2,e.getGui().height-12),0xFFAAEEFF);
     }
     private void importNext(GuiWorkspace workspace){

@@ -23,7 +23,7 @@ import org.lwjgl.opengl.GL11;
 import java.util.*;
 import java.awt.image.BufferedImage;
 
-/** A bone-only authoring view over an ordinary Tabula ProjectInfo. No alternate format. */
+/** Unified model, paint and animation authoring over an ordinary Tabula ProjectInfo. */
 final class BoneEditor {
     final GuiWorkspace workspace;
     private final ProjectInfo project;
@@ -197,7 +197,7 @@ final class BoneEditor {
         for(CubeGroup g:group.cubeGroups)addGroup(g,hidden);
     }
     private Node node(CubeInfo c,int depth){
-        boolean joint=(c.metadata!=null&&c.metadata.contains("srpau:bone"))||c.name.matches("^[0-9]{4,}_.*")&&!c.name.contains("#box");
+        boolean joint=(project.metadata==null||project.metadata.stream().noneMatch(s->s.startsWith("srpau:rig:")))||(c.metadata!=null&&c.metadata.contains("srpau:bone"))||c.name.matches("^[0-9]{4,}_.*")&&!c.name.contains("#box");
         ModelRenderer geometry=null;
         if(c.dimensions[0]!=0||c.dimensions[1]!=0||c.dimensions[2]!=0){
             geometry=new ModelRenderer(mesh,c.txOffset[0],c.txOffset[1]);geometry.mirror=c.txMirror;
@@ -223,7 +223,9 @@ final class BoneEditor {
     }
     private int length(){return clip==null?40:Math.max(1,clip.getLength());}
     private void seek(int t){finishGizmo(false);clearKey();frame=Math.max(0,Math.min(length(),t));playing=false;preview=false;proposed=null;refreshFields();}
+    private int recoveryTicks;
     void tick(){
+        if(dirty&&++recoveryTicks>=1200){recoveryTicks=0;recover();}
         if(!playing||clip==null)return;
         playFraction+=playbackSpeed;
         while(playFraction>=1&&playing){playFraction-=1;if(frame>=length()){if(clip.loops)frame=0;else{playing=false;refreshFields();}}else frame++;}
@@ -727,6 +729,18 @@ final class BoneEditor {
         dirty=true;mode=ch;seek(dest);
         keyTick=dest;keyChannel=ch;
         status="Moved "+modeName()+" key "+source+" to "+dest+".";
+    }
+    void recover(){
+        if(!dirty)return;
+        try{
+            ProjectInfo copy=new Gson().fromJson(project.getAsJson(),ProjectInfo.class);copy.bufferedTexture=project.bufferedTexture;
+            if(copy.metadata!=null&&layerStateTouched){String data=layerStack==null?null:layerStack.encode();copy.metadata.removeIf(s->s.startsWith(StudioLayers.PREFIX));if(data!=null)copy.metadata.add(data);}
+            java.nio.file.Path dir=new java.io.File(mc.gameDir,"config/srpau-recovery").toPath();java.nio.file.Files.createDirectories(dir);
+            java.nio.file.Path target=dir.resolve(java.util.UUID.nameUUIDFromBytes(projectId.getBytes(java.nio.charset.StandardCharsets.UTF_8))+".tbl"),tmp=java.nio.file.Files.createTempFile(dir,"recovery-",".tmp");
+            try{try(java.util.zip.ZipOutputStream out=new java.util.zip.ZipOutputStream(java.nio.file.Files.newOutputStream(tmp))){out.putNextEntry(new java.util.zip.ZipEntry("model.json"));out.write(copy.getAsJson().getBytes(java.nio.charset.StandardCharsets.UTF_8));out.closeEntry();if(copy.bufferedTexture!=null){out.putNextEntry(new java.util.zip.ZipEntry("texture.png"));javax.imageio.ImageIO.write(copy.bufferedTexture,"PNG",out);out.closeEntry();}}
+                try{java.nio.file.Files.move(tmp,target,java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE);}catch(java.nio.file.AtomicMoveNotSupportedException ex){java.nio.file.Files.move(tmp,target,java.nio.file.StandardCopyOption.REPLACE_EXISTING);}}
+            finally{java.nio.file.Files.deleteIfExists(tmp);}
+        }catch(Exception ex){org.apache.logging.log4j.LogManager.getLogger("SRPAnimationUtil").warn("Studio recovery snapshot failed",ex);}
     }
     void dispose(){if(upgradedTexture!=null){upgradedTexture.deleteGlTexture();upgradedTexture=null;}}
     private void apply(){finishPaint();if(commitProject())BoneEditorEvents.close();}
@@ -1323,6 +1337,7 @@ final class BoneEditor {
         leftDown=l;
     }
     private void openShortcuts(){finishGizmo(false);finishPaint();playing=false;shortcutPanel=true;captureShortcut=null;shortcuts.clear();name.setFocused(false);colorField.setFocused(false);for(GuiTextField f:values)f.setFocused(false);}
+    private void appendCapture(){finishPaint();if(!commitProject())return;menuPanel=false;BoneEditorEvents.suspend(workspace,()->ClientHooks.appendPending(workspace),true);}
     private void nativeAction(int id){
         finishPaint();if(!commitProject())return;menuPanel=false;projectsPanel=false;
         if(id==0||id==1||id==5)workspace.openNextNewProject=true;
@@ -1371,10 +1386,10 @@ final class BoneEditor {
 
     private void drawMenu(int mx,int my){
         Gui.drawRect(0,0,w,h,BG);text("PROJECT / TABULA ACTIONS",10,9,ACCENT,w-20);button(w-65,4,60,17,"Back",false,()->menuPanel=false);
-        String[] names={"Projects","New","Open","Save","Save as","Project properties","Import project","Import Minecraft","Export","Ghost model","Auto UV layout","Theme","Settings","Credits","Working directory","Exit"};
-        int[] ids={-100,0,1,2,3,9,4,5,6,23,22,18,19,8,-2,14};
+        String[] names={"Projects","New","Open","Save","Save as","Project properties","Import project","Import Minecraft","Append captures","Export","Ghost model","Auto UV layout","Theme","Settings","Credits","Working directory","Exit"};
+        int[] ids={-100,0,1,2,3,9,4,5,-101,6,23,22,18,19,8,-2,14};
         int columns=Math.max(2,w/105),cw=(w-12)/columns;
-        for(int i=0;i<names.length;i++){final int id=ids[i];button(6+(i%columns)*cw,28+(i/columns)*21,cw-4,18,names[i],false,()->{if(id==-100)openProjects();else if(id==22){menuPanel=false;previewUV();}else nativeAction(id);});}
+        for(int i=0;i<names.length;i++){final int id=ids[i];button(6+(i%columns)*cw,28+(i/columns)*21,cw-4,18,names[i],false,()->{if(id==-100)openProjects();else if(id==-101)appendCapture();else if(id==22){menuPanel=false;previewUV();}else nativeAction(id);});}
         boolean l=Mouse.isButtonDown(0);if(l&&!leftDown)for(Control c:controls)if(c.contains(mx,my)){c.action.run();break;}leftDown=l;
     }
     private void panelTitle(String title,int x,int y,int width){
@@ -1647,7 +1662,7 @@ final class BoneEditor {
             case SHORTCUTS:openShortcuts();break;case NEW_CUBE:addCube(false);break;case NEW_BONE:addCube(true);break;
             case MODEL_TOOLS:openModelTools();break;case PASTE_IN_PLACE:pasteCube(false,true,true);break;case PASTE_WITHOUT_CHILDREN:pasteCube(true,false);break;case MODEL_GROUPS:openGroups();break;case MIRROR_GEOMETRY:mirrorGeometry();break;case AUTO_UV:previewUV();break;
             case ANIMATION_TOOLS:openAnimationTools();break;case DELETE_KEY:deleteKey();break;case MIRROR_KEY:pasteKey(true);break;case BAKE:bakeChannel();break;
-            case PROJECTS:openProjects();break;case NEW_PROJECT:nativeAction(0);break;case OPEN_PROJECT:nativeAction(1);break;case SAVE_AS:nativeAction(3);break;case EXPORT:nativeAction(6);break;
+            case PROJECTS:openProjects();break;case NEW_PROJECT:nativeAction(0);break;case OPEN_PROJECT:nativeAction(1);break;case SAVE_AS:nativeAction(3);break;case EXPORT:nativeAction(6);break;case APPEND_CAPTURE:appendCapture();break;
         }
     }
     private void fit(){

@@ -1,4 +1,4 @@
-# SRP Animation Util (0.1.25 development prototype)
+# SRP Animation Util (0.1.26 Studio development build)
 
 Minecraft 1.12.2 Forge 14.23.5.2860, Tabula 7.1.0, iChunUtil 7.2.2, SRP 1.10.9. Install alongside these mods, do not replace them. Automatic import uses a single Tabula mixin discovered via the MixinConfigs manifest (Cleanroom/CleanMix or MixinBooter 11+). Client-only. No SRP code or assets are bundled.
 
@@ -109,3 +109,6 @@ Paint includes editor-only texture layers (visibility, opacity, ordering, rename
 Animation tools panel: clip duplication/deletion, key copy/paste and X-axis mirrored paste, explicit held-pose keys, key deletion, channel/clip 20 Hz baking, safe trailing-duration trim, dope sheet, onion skins, playback speed and snapping, direct easing selection. Catmull-Rom tangents are recomputed after retiming and pose edits for supported non-overlapping segments and wrap only when loop endpoints already agree. Overlapping native curves may need reduction or baking before deletion; baking approximates sub-tick nonlinear curves. Layer metadata is preserved when only unrelated model edits are made.
 
 Model tools add native groups, group visibility and ungroup, metadata editing with reserved editor data protected, local/world-bind-pose reparenting (shear rejected), same-parent multi-selection transforms, rest geometry mirror, reorder, clipboard variants and optional copied animation tracks. UV layout is previewed before applying offsets and does not mutate existing texture pixels. View presets, grid, controls and background are available. The dedicated shortcut chord engine has tests for nonmodifier combinations and repeated shortcuts with a held modifier. Model animation tracks retain their existing local coordinates after reparenting or mirroring.
+
+### Studio entry and recovery
+Local Tabula sessions start in Studio automatically, including an empty-project home screen. Apply & back / Native Tabula returns to the original workspace for the current screen; `-Dsrpau.nativeWorkspace=true` disables automatic entry. Hosted and remote workspaces remain native. Studio's File menu and editable Append native captures shortcut import pending captures. Dirty working copies are periodically checkpointed to `config/srpau-recovery/*.tbl` and on unexpected editor closure; open these through Tabula to recover. These snapshots are not normal project saves.
