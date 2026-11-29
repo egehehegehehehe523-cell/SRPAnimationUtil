@@ -3,10 +3,10 @@ import java.awt.image.BufferedImage;
 import java.util.*;
 
 final class StudioPaint {
-    enum Tool { BRUSH, ERASER, FILL, PICK, LINE, RECT }
+    enum Tool { BRUSH, ERASER, FILL, PICK, LINE, RECT, SELECT }
     static BufferedImage copy(BufferedImage src,int w,int h){
         BufferedImage out=new BufferedImage(w,h,BufferedImage.TYPE_INT_ARGB);
-        if(src!=null){java.awt.Graphics2D g=out.createGraphics();try{g.drawImage(src,0,0,null);}finally{g.dispose();}}
+        if(src!=null){int cw=Math.min(w,src.getWidth()),ch=Math.min(h,src.getHeight());int[] row=new int[cw];for(int y=0;y<ch;y++){src.getRGB(0,y,cw,1,row,0,cw);out.setRGB(0,y,cw,1,row,0,cw);}}
         return out;
     }
     static int blend(int dst,int src){

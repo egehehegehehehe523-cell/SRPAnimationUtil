@@ -21,6 +21,7 @@ import org.lwjgl.input.Keyboard;
 import org.lwjgl.input.Mouse;
 import org.lwjgl.opengl.GL11;
 import java.util.*;
+import java.awt.image.BufferedImage;
 
 /** A bone-only authoring view over an ordinary Tabula ProjectInfo. No alternate format. */
 final class BoneEditor {
@@ -76,6 +77,16 @@ final class BoneEditor {
     private String deleteConfirm="";
     private int property;
     private static final String[] PROPERTIES={"Position","Rotation","Scale","Dimensions","Offset","UV offset","Inflate","Opacity"};
+    private StudioLayers layerStack;
+    private boolean layerPanel,sizeDialog,resizeScale;
+    private final GuiTextField layerNameField=new GuiTextField(52,font,0,0,110,16);
+    private final GuiTextField sizeField=new GuiTextField(53,font,0,0,110,16);
+    private int layerScroll;
+    private int selectX0=-1,selectY0,selectX1,selectY1;
+    private boolean selectDrag;
+    private java.awt.image.BufferedImage pixelClipboard;
+    private double atlasZoom=1;
+    private int atlasPanX,atlasPanY;
     private StudioPaint.Tool paintTool=StudioPaint.Tool.BRUSH;
     private int paintColor=0xffa9c46c,brushSize=1,paintX,paintY,paintW,paintH,paintLastX,paintLastY,paintStartX,paintStartY;
     private boolean paintMirror,paintDragging,textureDirty=true;
@@ -158,7 +169,7 @@ final class BoneEditor {
         for(CubeInfo cube:project.cubes)roots.add(node(cube,0));
         for(CubeGroup group:project.cubeGroups)addGroup(group);
         if(bones.isEmpty())workMode=WorkMode.MODEL;
-        pathField.setMaxStringLength(512);colorField.setMaxStringLength(9);colorField.setText("FFA9C46C");
+        pathField.setMaxStringLength(512);layerNameField.setMaxStringLength(64);sizeField.setMaxStringLength(24);colorField.setMaxStringLength(9);colorField.setText("FFA9C46C");
         name=new GuiTextField(0,font,0,0,120,16);name.setMaxStringLength(80);
         for(int i=0;i<3;i++){values[i]=new GuiTextField(i+1,font,0,0,47,16);values[i].setMaxStringLength(18);}
         for(int i=0;i<3;i++){attachmentFields[i]=new GuiTextField(10+i,font,0,0,47,16);attachmentFields[i].setMaxStringLength(18);}
@@ -771,15 +782,19 @@ final class BoneEditor {
     }
     private boolean paintImage(){
         if(project.textureWidth<1||project.textureHeight<1||project.textureWidth>2048||project.textureHeight>2048){status="Texture dimensions unsupported";return false;}
-        if(project.bufferedTexture==null){project.bufferedTexture=new java.awt.image.BufferedImage(project.textureWidth,project.textureHeight,java.awt.image.BufferedImage.TYPE_INT_ARGB);textureDirty=true;}
+        if(layerStack==null){
+            try{layerStack=loadLayers();}catch(RuntimeException ex){status=ex.getMessage();return false;}
+        }
         return true;
     }
     private void drawPaint(){
         panelTitle("TEXTURE",left,bottom,right-left);
         java.awt.image.BufferedImage im=project.bufferedTexture;if(im==null){text("Click canvas to create texture",left+8,bottom+24,MUTED,right-left-16);}
         int iw=im==null?project.textureWidth:im.getWidth(),ih=im==null?project.textureHeight:im.getHeight();if(iw<1||ih<1)return;
-        double scale=Math.min((right-left-12)/(double)iw,(h-bottom-25)/(double)ih);if(scale<=0)return;
-        paintW=Math.max(1,(int)(iw*scale));paintH=Math.max(1,(int)(ih*scale));paintX=left+(right-left-paintW)/2;paintY=bottom+19;
+        double scale=Math.min((right-left-12)/(double)iw,(h-bottom-25)/(double)ih)*atlasZoom;if(scale<=0)return;
+        paintW=Math.max(1,(int)(iw*scale));paintH=Math.max(1,(int)(ih*scale));paintX=left+(right-left-paintW)/2+atlasPanX;paintY=bottom+19+(h-bottom-25-paintH)/2+atlasPanY;
+        GL11.glEnable(GL11.GL_SCISSOR_TEST);GL11.glScissor((int)(left*mc.displayWidth/(double)w),0,(int)((right-left)*mc.displayWidth/(double)w),(int)((h-bottom-17)*mc.displayHeight/(double)h));
+        try{
         for(int y=0;y<paintH;y+=6)for(int x=0;x<paintW;x+=6)Gui.drawRect(paintX+x,paintY+y,paintX+Math.min(paintW,x+6),paintY+Math.min(paintH,y+6),((x/6+y/6)&1)==0?0xff43434a:0xff282830);
         int tex=studioTexture();
         if(tex!=-1){GlStateManager.enableTexture2D();GlStateManager.enableBlend();GlStateManager.color(1,1,1,1);GlStateManager.bindTexture(tex);
@@ -787,38 +802,142 @@ final class BoneEditor {
         if(selected!=null){CubeInfo c=selected.base;int u=c.txOffset[0],v=c.txOffset[1],ww=2*(c.dimensions[0]+c.dimensions[2]),hh=c.dimensions[1]+c.dimensions[2];
             int x=paintX+(int)(u*scale),y=paintY+(int)(v*scale),xx=paintX+(int)((u+ww)*scale),yy=paintY+(int)((v+hh)*scale);
             if(x>=paintX&&y>=paintY&&xx<=paintX+paintW&&yy<=paintY+paintH){Gui.drawRect(x,y,xx,y+1,ACCENT);Gui.drawRect(x,yy-1,xx,yy,ACCENT);Gui.drawRect(x,y,x+1,yy,ACCENT);Gui.drawRect(xx-1,y,xx,yy,ACCENT);}}
+        if(workMode==WorkMode.PAINT&&selectX0>=0){int x=paintX+(int)(Math.min(selectX0,selectX1)*scale),y=paintY+(int)(Math.min(selectY0,selectY1)*scale),xx=paintX+(int)((Math.max(selectX0,selectX1)+1)*scale),yy=paintY+(int)((Math.max(selectY0,selectY1)+1)*scale);Gui.drawRect(x,y,xx,yy,0x5574aaff);}
+        }finally{GL11.glDisable(GL11.GL_SCISSOR_TEST);}
     }
     private int[] atlasPixel(int x,int y){
-        if(x<paintX||y<paintY||x>=paintX+paintW||y>=paintY+paintH||paintW<=0||paintH<=0)return null;
+        if(x<left||x>=right||y<bottom+17||y>=h||x<paintX||y<paintY||x>=paintX+paintW||y>=paintY+paintH||paintW<=0||paintH<=0)return null;
         int w=project.bufferedTexture==null?project.textureWidth:project.bufferedTexture.getWidth(),h=project.bufferedTexture==null?project.textureHeight:project.bufferedTexture.getHeight();
         return new int[]{(x-paintX)*w/paintW,(y-paintY)*h/paintH};
     }
     private void beginPaint(int[] uv){
-        if(uv==null||!paintImage())return;java.awt.image.BufferedImage im=project.bufferedTexture;int x=uv[0],y=uv[1];
+        if(uv==null||!paintImage())return;java.awt.image.BufferedImage im=layerStack.active().image;int x=uv[0],y=uv[1];
         if(x<0||y<0||x>=im.getWidth()||y>=im.getHeight())return;
-        if(paintTool==StudioPaint.Tool.PICK){paintColor=im.getRGB(x,y);colorField.setText(String.format(Locale.ROOT,"%08X",paintColor));return;}
+        if(paintTool==StudioPaint.Tool.SELECT){selectDrag=true;selectX0=selectX1=x;selectY0=selectY1=y;return;}
+        if(paintTool==StudioPaint.Tool.PICK){paintColor=project.bufferedTexture==null?im.getRGB(x,y):project.bufferedTexture.getRGB(x,y);colorField.setText(String.format(Locale.ROOT,"%08X",paintColor));return;}
         paintBefore=StudioPaint.copy(im,im.getWidth(),im.getHeight());paintDragging=true;paintStartX=paintLastX=x;paintStartY=paintLastY=y;
-        if(paintTool==StudioPaint.Tool.FILL){StudioPaint.fill(im,x,y,paintColor);textureDirty=true;finishPaint();}
-        else{StudioPaint.dot(im,x,y,paintColor,brushSize,paintTool==StudioPaint.Tool.ERASER,paintMirror);textureDirty=true;}
+        if(paintTool==StudioPaint.Tool.FILL){StudioPaint.fill(im,x,y,paintColor);composite();finishPaint();}
+        else{StudioPaint.dot(im,x,y,paintColor,brushSize,paintTool==StudioPaint.Tool.ERASER,paintMirror);composite();}
     }
     private void paintTo(int[] uv){
-        if(!paintDragging||uv==null)return;java.awt.image.BufferedImage im=project.bufferedTexture;int x=uv[0],y=uv[1];
+        if(!paintDragging||uv==null||layerStack==null)return;java.awt.image.BufferedImage im=layerStack.active().image;int x=uv[0],y=uv[1];
         if(paintTool==StudioPaint.Tool.LINE||paintTool==StudioPaint.Tool.RECT){
-            im=StudioPaint.copy(paintBefore,paintBefore.getWidth(),paintBefore.getHeight());project.bufferedTexture=im;
+            im=StudioPaint.copy(paintBefore,paintBefore.getWidth(),paintBefore.getHeight());layerStack.active().image=im;
             if(paintTool==StudioPaint.Tool.LINE)StudioPaint.line(im,paintStartX,paintStartY,x,y,paintColor,brushSize,false,paintMirror);
             else{StudioPaint.line(im,paintStartX,paintStartY,x,paintStartY,paintColor,brushSize,false,paintMirror);
                 StudioPaint.line(im,x,paintStartY,x,y,paintColor,brushSize,false,paintMirror);StudioPaint.line(im,x,y,paintStartX,y,paintColor,brushSize,false,paintMirror);StudioPaint.line(im,paintStartX,y,paintStartX,paintStartY,paintColor,brushSize,false,paintMirror);}
         }else if(x!=paintLastX||y!=paintLastY)StudioPaint.line(im,paintLastX,paintLastY,x,y,paintColor,brushSize,paintTool==StudioPaint.Tool.ERASER,paintMirror);
-        paintLastX=x;paintLastY=y;textureDirty=true;
+        paintLastX=x;paintLastY=y;composite();
     }
-    private void setTexture(java.awt.image.BufferedImage im){project.bufferedTexture=im==null?null:StudioPaint.copy(im,im.getWidth(),im.getHeight());textureDirty=true;}
+    private StudioLayers loadLayers(){
+        if(project.metadata!=null)for(String s:project.metadata)if(s.startsWith(StudioLayers.PREFIX)){
+            try{StudioLayers l=StudioLayers.decode(s);if(l.width==project.textureWidth&&l.height==project.textureHeight&&StudioLayers.equalsPixels(l.flatten(),project.bufferedTexture))return l;
+                status="Native texture changed; using flattened image";}
+            catch(Exception ex){status="Could not restore layers; using flattened image";}
+            break;
+        }
+        return new StudioLayers(project.textureWidth,project.textureHeight,project.bufferedTexture);
+    }
+    private void composite(){
+        if(layerStack!=null)project.bufferedTexture=layerStack.flatten();textureDirty=true;
+    }
+    private void swapLayers(StudioLayers l,java.awt.image.BufferedImage flat){
+        layerStack=l;project.bufferedTexture=l==null?flat:l.flatten();textureDirty=true;
+    }
     private void finishPaint(){
-        if(!paintDragging)return;paintDragging=false;lastPaintFace=null;java.awt.image.BufferedImage before=paintBefore,after=StudioPaint.copy(project.bufferedTexture,project.bufferedTexture.getWidth(),project.bufferedTexture.getHeight());paintBefore=null;
-        history.record(()->setTexture(before),()->setTexture(after));dirty=true;
+        if(!paintDragging)return;paintDragging=false;lastPaintFace=null;
+        StudioLayers stack=layerStack;StudioLayers.Layer layer=stack.active();
+        StudioLayers.Patch patch=StudioLayers.Patch.between(paintBefore,layer.image);paintBefore=null;
+        if(patch==null)return;
+        history.record(()->{patch.apply(layer.image,false);if(layerStack==stack)composite();},()->{patch.apply(layer.image,true);if(layerStack==stack)composite();},patch.bytes());dirty=true;
     }
     private void clearTexture(){
         java.awt.image.BufferedImage old=project.bufferedTexture;if(old==null)return;
-        if(!deleteConfirm.equals("texture")){deleteConfirm="texture";status="Clear again to remove texture";return;}deleteConfirm="";setTexture(null);history.record(()->setTexture(old),()->setTexture(null));dirty=true;
+        if(!deleteConfirm.equals("texture")){deleteConfirm="texture";status="Clear again to remove texture";return;}deleteConfirm="";
+        StudioLayers prev=layerStack;swapLayers(null,null);
+        history.record(()->swapLayers(prev,old),()->swapLayers(null,null),(long)old.getWidth()*old.getHeight()*4);dirty=true;
+    }
+    private void setTexture(java.awt.image.BufferedImage im){
+        layerStack=null;project.bufferedTexture=im==null?null:StudioPaint.copy(im,im.getWidth(),im.getHeight());textureDirty=true;
+    }
+    private void openLayers(){finishPaint();if(!paintImage())return;layerPanel=true;layerNameField.setText(layerStack.active().name);}
+    private void layerEdit(Runnable apply,Runnable undo,long bytes){
+        apply.run();composite();history.record(()->{undo.run();composite();},()->{apply.run();composite();},bytes);dirty=true;
+    }
+    private void addLayer(){
+        try{StudioLayers s=layerStack;String old=s.activeId;StudioLayers.Layer l=s.add("Layer "+(s.items.size()+1));
+            composite();history.record(()->{s.items.remove(l);s.activeId=old;composite();},()->{s.items.add(l);s.activeId=l.id;composite();},(long)s.width*s.height*4);dirty=true;}
+        catch(RuntimeException ex){status=ex.getMessage();}
+    }
+    private void deleteLayer(){
+        StudioLayers s=layerStack;StudioLayers.Layer l=s.active();if(s.items.size()<=1){status="Keep at least one layer";return;}int index=s.items.indexOf(l);
+        if(!deleteConfirm.equals(l.id)){deleteConfirm=l.id;status="Delete again to remove layer";return;}deleteConfirm="";
+        String next=s.items.get(index==0?1:index-1).id;
+        layerEdit(()->{s.items.remove(l);s.activeId=next;},()->{s.items.add(index,l);s.activeId=l.id;},(long)s.width*s.height*4);
+    }
+    private void layerMove(int dir){
+        StudioLayers s=layerStack;StudioLayers.Layer l=s.active();int from=s.items.indexOf(l),to=from+dir;if(to<0||to>=s.items.size())return;
+        layerEdit(()->{s.items.remove(l);s.items.add(to,l);},()->{s.items.remove(l);s.items.add(from,l);},0);
+    }
+    private void flattenLayers(){
+        StudioLayers old=layerStack;if(old==null||old.items.size()<2)return;
+        StudioLayers next=new StudioLayers(old.width,old.height,old.flatten());
+        swapLayers(next,null);history.record(()->swapLayers(old,null),()->swapLayers(next,null),(long)old.width*old.height*old.items.size()*4);dirty=true;
+    }
+    private void drawLayers(int mx,int my){
+        Gui.drawRect(0,0,w,h,BG);text("TEXTURE LAYERS (top first)",10,10,ACCENT,w-20);
+        button(w-65,4,60,17,"Done",false,()->{layerPanel=false;layerNameField.setFocused(false);});
+        button(8,28,50,16,"Add",false,this::addLayer);button(61,28,50,16,"Delete",false,this::deleteLayer);
+        button(114,28,38,16,"Up",false,()->layerMove(1));button(155,28,42,16,"Down",false,()->layerMove(-1));
+        button(200,28,52,16,"Flatten",false,this::flattenLayers);
+        StudioLayers.Layer active=layerStack.active();
+        layerNameField.x=8;layerNameField.y=48;layerNameField.drawTextBox();
+        button(122,48,50,16,"Rename",false,()->{StudioLayers.Layer l=layerStack.active();String old=l.name,n=layerNameField.getText().trim();if(!n.isEmpty())layerEdit(()->l.name=n,()->l.name=old,0);});
+        button(176,48,70,16,"Opacity "+(active.opacity*100/255)+"%",false,()->{int old=active.opacity,n=old==255?192:old==0?255:Math.max(0,old-64);layerEdit(()->active.opacity=n,()->active.opacity=old,0);});
+        int rows=Math.max(1,(h-99)/20);layerScroll=Math.max(0,Math.min(layerScroll,Math.max(0,layerStack.items.size()-rows)));
+        for(int i=layerScroll;i<layerStack.items.size()&&i<layerScroll+rows;i++){
+            StudioLayers.Layer l=layerStack.items.get(layerStack.items.size()-1-i);int y=72+(i-layerScroll)*20;
+            button(8,y,44,17,l.visible?"Hide":"Show",l.visible,()->{boolean old=l.visible;layerEdit(()->l.visible=!old,()->l.visible=old,0);});
+            button(56,y,w-64,17,l.name+" | "+(l.opacity*100/255)+"%",l==active,()->{layerStack.activeId=l.id;layerNameField.setText(l.name);});
+        }
+        text(status,8,h-12,MUTED,w-16);
+        int wheel=Mouse.getDWheel();if(wheel!=0)layerScroll-=Integer.signum(wheel)*2;
+        boolean l=Mouse.isButtonDown(0);if(l&&!leftDown){layerNameField.mouseClicked(mx,my,0);for(Control c:controls)if(c.contains(mx,my)){c.action.run();break;}}leftDown=l;
+    }
+    private void openSize(){finishPaint();if(!paintImage())return;sizeDialog=true;sizeField.setText(project.textureWidth+"x"+project.textureHeight);sizeField.setFocused(true);}
+    private void drawSize(int mx,int my){
+        Gui.drawRect(0,0,w,h,BG);text("RESIZE TEXTURE",10,10,ACCENT,w-20);text("Existing UV offsets stay unchanged.",10,30,MUTED,w-20);
+        sizeField.x=10;sizeField.y=49;sizeField.drawTextBox();
+        button(10,73,90,18,resizeScale?"Nearest scale":"Crop / pad",resizeScale,()->resizeScale=!resizeScale);
+        button(105,73,60,18,"Resize",false,this::resizeTexture);button(170,73,60,18,"Cancel",false,()->{sizeDialog=false;sizeField.setFocused(false);});
+        text(status,10,100,FG,w-20);boolean l=Mouse.isButtonDown(0);if(l&&!leftDown){sizeField.mouseClicked(mx,my,0);for(Control c:controls)if(c.contains(mx,my)){c.action.run();break;}}leftDown=l;
+    }
+    private void resizeTexture(){
+        try{
+            String[] dim=sizeField.getText().toLowerCase(Locale.ROOT).split("x");if(dim.length!=2)throw new IllegalArgumentException("Enter width x height");
+            int w=Integer.parseInt(dim[0].trim()),h=Integer.parseInt(dim[1].trim());
+            StudioLayers old=layerStack,next=old.resize(w,h,resizeScale);
+            Runnable a=()->{project.textureWidth=next.width;project.textureHeight=next.height;swapLayers(next,null);rebuild();};
+            Runnable b=()->{project.textureWidth=old.width;project.textureHeight=old.height;swapLayers(old,null);rebuild();};
+            a.run();history.record(b,a,(long)old.width*old.height*old.items.size()*4+(long)w*h*next.items.size()*4);dirty=true;sizeDialog=false;sizeField.setFocused(false);
+        }catch(RuntimeException ex){status=ex.getMessage();}
+    }
+    private void copyPixels(){
+        if(selectX0<0||!paintImage())return;int x=Math.min(selectX0,selectX1),y=Math.min(selectY0,selectY1),ww=Math.abs(selectX0-selectX1)+1,hh=Math.abs(selectY0-selectY1)+1;
+        BufferedImage im=layerStack.active().image;if(x+ww>im.getWidth()||y+hh>im.getHeight())return;
+        pixelClipboard=new BufferedImage(ww,hh,BufferedImage.TYPE_INT_ARGB);pixelClipboard.setRGB(0,0,ww,hh,im.getRGB(x,y,ww,hh,null,0,ww),0,ww);status="Copied texture selection";
+    }
+    private void pastePixels(boolean clear){
+        if(!paintImage()||selectX0<0||(!clear&&pixelClipboard==null))return;
+        StudioLayers.Layer l=layerStack.active();BufferedImage im=l.image;
+        int x=Math.min(selectX0,selectX1),y=Math.min(selectY0,selectY1);
+        if(x>=im.getWidth()||y>=im.getHeight())return;
+        int ww=Math.min(im.getWidth()-x,clear?Math.abs(selectX0-selectX1)+1:pixelClipboard.getWidth());
+        int hh=Math.min(im.getHeight()-y,clear?Math.abs(selectY0-selectY1)+1:pixelClipboard.getHeight());
+        BufferedImage before=StudioPaint.copy(im,im.getWidth(),im.getHeight());
+        int[] row=new int[ww];for(int yy=0;yy<hh;yy++){if(!clear)pixelClipboard.getRGB(0,yy,ww,1,row,0,ww);im.setRGB(x,y+yy,ww,1,row,0,ww);}
+        StudioLayers.Patch patch=StudioLayers.Patch.between(before,im);if(patch==null)return;
+        composite();history.record(()->{patch.apply(l.image,false);composite();},()->{patch.apply(l.image,true);composite();},patch.bytes());dirty=true;
     }
     private boolean isSoloVisible(Node n){
         Node solo=findNode(soloId);return solo==null||descendant(solo,n);
@@ -862,7 +981,7 @@ final class BoneEditor {
         int[] uv={(int)Math.floor(best.u*w),(int)Math.floor(best.v*h)};
         if(uv[0]<0||uv[1]<0||uv[0]>=w||uv[1]>=h)return null;
         if(paintDragging&&lastPaintFace!=null&&lastPaintFace!=face.id&&(paintTool==StudioPaint.Tool.BRUSH||paintTool==StudioPaint.Tool.ERASER)){
-            paintLastX=uv[0];paintLastY=uv[1];StudioPaint.dot(project.bufferedTexture,uv[0],uv[1],paintColor,brushSize,paintTool==StudioPaint.Tool.ERASER,paintMirror);textureDirty=true;
+            paintLastX=uv[0];paintLastY=uv[1];if(layerStack!=null){StudioPaint.dot(layerStack.active().image,uv[0],uv[1],paintColor,brushSize,paintTool==StudioPaint.Tool.ERASER,paintMirror);composite();}
         }
         lastPaintFace=face.id;return uv;
     }
@@ -888,8 +1007,8 @@ final class BoneEditor {
             }else{
                 java.awt.image.BufferedImage im=javax.imageio.ImageIO.read(f);if(im==null||im.getWidth()>2048||im.getHeight()>2048)throw new IllegalArgumentException("Invalid or oversized PNG");
                 if(im.getWidth()!=project.textureWidth||im.getHeight()!=project.textureHeight)throw new IllegalArgumentException("PNG size must match project dimensions");
-                java.awt.image.BufferedImage old=project.bufferedTexture;setTexture(im);
-                history.record(()->setTexture(old),()->setTexture(im));dirty=true;
+                java.awt.image.BufferedImage old=project.bufferedTexture;StudioLayers oldStack=layerStack;StudioLayers next=new StudioLayers(im.getWidth(),im.getHeight(),im);swapLayers(next,null);
+                history.record(()->swapLayers(oldStack,old),()->swapLayers(next,null),(long)im.getWidth()*im.getHeight()*8);dirty=true;
             }
             textureDialog=false;pathField.setFocused(false);deleteConfirm="";status=textureSave?"Texture exported":"Texture loaded";
         }catch(Exception ex){status=ex.getMessage()==null?"Texture operation failed":ex.getMessage();}
@@ -909,12 +1028,15 @@ final class BoneEditor {
     private void drawPaintTools(){
         panelTitle("PAINT",0,23,left);int i=0;
         for(StudioPaint.Tool tool:StudioPaint.Tool.values()){int y=43+(i/2)*19,x=5+(i%2)*53;i++;button(x,y,51,16,tool.name(),paintTool==tool,()->paintTool=tool);}
-        colorField.x=5;colorField.y=103;colorField.drawTextBox();Gui.drawRect(92,103,109,119,paintColor);
-        for(int k=0;k<palette.length;k++){final int col=palette[k];int x=5+(k%5)*21,y=124+(k/5)*19;Gui.drawRect(x,y,x+17,y+16,col);controls.add(new Control(x,y,17,16,()->{paintColor=col;colorField.setText(String.format(Locale.ROOT,"%08X",col));}));}
-        button(5,166,51,16,"Size "+brushSize,false,()->brushSize=brushSize%8+1);
-        button(59,166,51,16,"Mirror",paintMirror,()->paintMirror=!paintMirror);
-        button(5,187,103,16,"Clear texture",false,this::clearTexture);
-        button(5,207,51,16,"Load PNG",false,()->openTextureDialog(false));button(59,207,51,16,"Save PNG",false,()->openTextureDialog(true));
+        colorField.x=5;colorField.y=124;colorField.drawTextBox();Gui.drawRect(92,124,109,140,paintColor);
+        for(int k=0;k<palette.length;k++){final int col=palette[k];int x=5+(k%5)*21,y=143+(k/5)*19;Gui.drawRect(x,y,x+17,y+16,col);controls.add(new Control(x,y,17,16,()->{paintColor=col;colorField.setText(String.format(Locale.ROOT,"%08X",col));}));}
+        button(5,182,51,16,"Size "+brushSize,false,()->brushSize=brushSize%8+1);
+        button(59,182,51,16,"Mirror",paintMirror,()->paintMirror=!paintMirror);
+        button(5,202,103,16,"Clear",false,this::clearTexture);
+        button(5,221,51,16,"Load PNG",false,()->openTextureDialog(false));button(59,221,51,16,"Save PNG",false,()->openTextureDialog(true));
+        button(5,240,51,16,"Layers",false,this::openLayers);button(59,240,51,16,"Resize",false,this::openSize);
+        button(5,259,51,16,"Alpha",false,()->{int a=paintColor>>>24;a=a==255?192:a==0?255:Math.max(0,a-64);paintColor=(paintColor&0xffffff)|(a<<24);colorField.setText(String.format(Locale.ROOT,"%08X",paintColor));});
+        button(59,259,51,16,"Fit UV",false,()->{atlasZoom=1;atlasPanX=atlasPanY=0;});
     }
     private void drawShortcuts(int mx,int my){
         Gui.drawRect(0,0,w,h,BG);text("CHANGE KEYBINDS",10,9,ACCENT,w-20);
@@ -954,6 +1076,9 @@ final class BoneEditor {
     private boolean commitProject(){
         if(!dirty)return true;ProjectInfo current=workspace.getOpenProject();
         if(!matchesBaseline(current)){status="Original project changed; reload to avoid overwriting";return false;}
+        try{
+            if(project.metadata!=null){String layerData=layerStack==null?null:layerStack.encode();project.metadata.removeIf(s->s.startsWith(StudioLayers.PREFIX));if(layerData!=null)project.metadata.add(layerData);}
+        }catch(java.io.IOException ex){status=ex.getMessage();return false;}
         Tabula.proxy.tickHandlerClient.mainframe.overrideProject(projectId,project.getAsJson(),project.bufferedTexture);
         ProjectInfo updated=workspace.getOpenProject();if(updated!=null&&projectId.equals(updated.identifier)){baselineJson=updated.getAsJson();baselineTexture=textureFingerprint(updated.bufferedTexture);}
         else{baselineJson=project.getAsJson();baselineTexture=textureFingerprint(project.bufferedTexture);}
@@ -994,6 +1119,8 @@ final class BoneEditor {
         bottom=Math.max(top+85,h-Math.max(110,h*34/100));
         controls.clear();hits.clear();paintFaces.clear();keyMarkers.clear();gizmo=null;
         if(projectsPanel){drawProjects(mx,my);return;}
+        if(layerPanel){drawLayers(mx,my);return;}
+        if(sizeDialog){drawSize(mx,my);return;}
         if(textureDialog){drawTextureDialog(mx,my);return;}
         if(shortcutPanel){drawShortcuts(mx,my);return;}
         if(menuPanel){drawMenu(mx,my);return;}
@@ -1165,7 +1292,8 @@ final class BoneEditor {
         boolean l=Mouse.isButtonDown(0),r=Mouse.isButtonDown(1);
         int wheel=Mouse.getDWheel();
         if(wheel!=0&&gizmoDrag==null&&!dragKey){
-            if(viewport(mx,my))zoom=(float)Math.max(.15,Math.min(8,zoom*Math.pow(1.12,wheel/120D)));
+            if(workMode!=WorkMode.ANIMATE&&mx>=left&&mx<right&&my>=bottom)atlasZoom=Math.max(.5,Math.min(16,atlasZoom*Math.pow(1.2,wheel/120D)));
+            else if(viewport(mx,my))zoom=(float)Math.max(.15,Math.min(8,zoom*Math.pow(1.12,wheel/120D)));
             else if(mx>=timelineX()&&mx<right&&my>=timelineTop){
                 double anchor=timelineStart+(mx-timelineX())*visibleTicks()/timelineWidth();
                 if(net.minecraft.client.gui.GuiScreen.isShiftKeyDown())timelineStart-=Integer.signum(wheel)*visibleTicks()*.15;
@@ -1175,6 +1303,7 @@ final class BoneEditor {
             else if(mx<left)clipScroll-=Integer.signum(wheel)*3;
             else if(mx>=right)boneScroll-=Integer.signum(wheel)*3;
         }
+        if(workMode!=WorkMode.ANIMATE&&r&&rightDown&&mx>=left&&mx<right&&my>=bottom){atlasPanX+=mx-lastX;atlasPanY+=my-lastY;}
         if(gizmoDrag==null&&!dragKey&&r&&rightDown&&viewport(mx,my)){yaw+=(mx-lastX)*.6F;pitch=Math.max(-89,Math.min(89,pitch+(my-lastY)*.6F));}
         if(l&&!leftDown){
             boolean field=false;
@@ -1184,7 +1313,7 @@ final class BoneEditor {
             if(!field){
                 boolean clicked=false;
                 for(Control c:controls)if(c.contains(mx,my)){c.action.run();clicked=true;break;}
-                if(!clicked&&workMode==WorkMode.PAINT){int[] uv=atlasPixel(mx,my);if(uv==null&&viewport(mx,my))uv=facePixel(mx,my);if(uv!=null){beginPaint(uv);clicked=true;}}
+                if(!clicked&&workMode==WorkMode.PAINT){int[] uv=atlasPixel(mx,my);if(uv==null&&viewport(mx,my)&&paintTool!=StudioPaint.Tool.SELECT)uv=facePixel(mx,my);if(uv!=null){beginPaint(uv);clicked=true;}}
                 if(!clicked&&workMode==WorkMode.MODEL&&selected!=null&&atlasPixel(mx,my)!=null&&!locked.contains(selected.base.identifier)){atlasDrag=true;int[] uv=atlasPixel(mx,my);atlasStartX=uv[0];atlasStartY=uv[1];uvStart=selected.base.txOffset.clone();clicked=true;}
                 if(!clicked&&workMode==WorkMode.ANIMATE&&mx>=tx&&mx<right&&my>=ty&&my<timelineEnd){if(!beginKeyDrag(mx,my)){dragTimeline=true;seek(timeAt(mx));}}
                 else if(!clicked&&!graph&&viewport(mx,my)&&!beginGizmo(mx,my)){
@@ -1195,18 +1324,21 @@ final class BoneEditor {
             }
         }else if(l&&leftDown){
             if(atlasDrag){int[] uv=atlasPixel(mx,my);if(uv!=null&&selected!=null){selected.base.txOffset[0]=Math.max(0,uvStart[0]+uv[0]-atlasStartX);selected.base.txOffset[1]=Math.max(0,uvStart[1]+uv[1]-atlasStartY);rebuild();}}
+            else if(selectDrag){int[] uv=atlasPixel(mx,my);if(uv!=null){selectX1=uv[0];selectY1=uv[1];}}
             else if(paintDragging){int[] uv=atlasPixel(mx,my);if(uv==null&&viewport(mx,my))uv=facePixel(mx,my);if(uv!=null)paintTo(uv);}
             else if(graphHandle>=0)dragGraph(mx,my);
             else if(dragKey)updateKeyDrag(mx);
             else if(dragTimeline)seek(timeAt(mx));
             if(gizmoDrag!=null)updateGizmo(mx,my);
         }
-        if(!l){finishAtlas();finishPaint();if(graphHandle>=0)endGraph(true);if(dragKey&&leftDown){updateKeyDrag(mx);finishKeyDrag();}dragTimeline=false;finishGizmo(true);}
+        if(!l){selectDrag=false;finishAtlas();finishPaint();if(graphHandle>=0)endGraph(true);if(dragKey&&leftDown){updateKeyDrag(mx);finishKeyDrag();}dragTimeline=false;finishGizmo(true);}
         leftDown=l;rightDown=r;lastX=mx;lastY=my;
     }
     void key(char c,int k,boolean pressed){
         SortedSet<Integer> chord=shortcuts.event(k,pressed);
         if(textureDialog){if(pressed)pathField.textboxKeyTyped(c,k);return;}
+        if(layerPanel){if(pressed)layerNameField.textboxKeyTyped(c,k);return;}
+        if(sizeDialog){if(pressed)sizeField.textboxKeyTyped(c,k);return;}
         if(shortcutPanel){
             if(captureShortcut!=null&&chord!=null){StudioKeys.Action conflict=shortcuts.conflict(captureShortcut,chord);
                 if(conflict!=null)shortcutMessage="Already assigned: "+conflict.label;
@@ -1235,8 +1367,8 @@ final class BoneEditor {
             case PREV:seek(frame-1);break;case NEXT:seek(frame+1);break;case NUDGE_LEFT:moveKey(keyTick-1);break;case NUDGE_RIGHT:moveKey(keyTick+1);break;
             case UNDO:historyStep(false);break;case REDO:case REDO_ALT:historyStep(true);break;case GRAPH:if(workMode==WorkMode.ANIMATE)graph=!graph;break;
             case HIDE:visibility(selected);break;case SHOW_ALL:showAll();break;case MODEL:switchWork(WorkMode.MODEL);break;case PAINT:switchWork(WorkMode.PAINT);break;case ANIMATE:switchWork(WorkMode.ANIMATE);break;
-            case FIT:fit();break;case SAVE:nativeAction(2);break;case COPY:copyCube();break;case CUT:copyCube();deleteCube();break;case PASTE:pasteCube(true,true);break;
-            case DELETE:deleteCurrent();break;case DUPLICATE:duplicate();break;case REDUCE:reduceChannel();break;case REDUCE_ALL:reduceClip();break;case EASE:cycleEase();break;
+            case FIT:fit();break;case SAVE:nativeAction(2);break;case COPY:if(workMode==WorkMode.PAINT)copyPixels();else copyCube();break;case CUT:if(workMode==WorkMode.PAINT){copyPixels();pastePixels(true);}else{copyCube();deleteCube();}break;case PASTE:if(workMode==WorkMode.PAINT)pastePixels(false);else pasteCube(true,true);break;
+            case DELETE:if(workMode==WorkMode.PAINT)pastePixels(true);else deleteCurrent();break;case DUPLICATE:duplicate();break;case REDUCE:reduceChannel();break;case REDUCE_ALL:reduceClip();break;case EASE:cycleEase();break;
             case SHORTCUTS:openShortcuts();break;case NEW_CUBE:addCube(false);break;case NEW_BONE:addCube(true);break;
             case PROJECTS:openProjects();break;case NEW_PROJECT:nativeAction(0);break;case OPEN_PROJECT:nativeAction(1);break;case SAVE_AS:nativeAction(3);break;case EXPORT:nativeAction(6);break;
         }

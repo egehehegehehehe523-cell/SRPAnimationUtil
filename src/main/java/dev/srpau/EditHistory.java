@@ -7,16 +7,22 @@ import java.util.Deque;
  * entire models/textures or native sampled animation libraries. */
 final class EditHistory {
     private static final int LIMIT=64;
+    private static final long BYTE_LIMIT=64L*1024*1024;
+    private long bytes;
     private static final class Entry {
-        final Runnable undo,redo;
-        Entry(Runnable undo,Runnable redo){this.undo=undo;this.redo=redo;}
+        final Runnable undo,redo;final long weight;
+        Entry(Runnable undo,Runnable redo,long weight){this.undo=undo;this.redo=redo;this.weight=weight;}
     }
     private final Deque<Entry> past=new ArrayDeque<>(),future=new ArrayDeque<>();
     boolean canUndo(){return !past.isEmpty();}
     boolean canRedo(){return !future.isEmpty();}
     void record(Runnable undo,Runnable redo){
-        past.addLast(new Entry(undo,redo));future.clear();
-        if(past.size()>LIMIT)past.removeFirst();
+        record(undo,redo,0);
+    }
+    void record(Runnable undo,Runnable redo,long weight){
+        for(Entry e:future)bytes-=e.weight;future.clear();
+        past.addLast(new Entry(undo,redo,Math.max(0,weight)));bytes+=Math.max(0,weight);
+        while(past.size()>LIMIT||(bytes>BYTE_LIMIT&&past.size()>1))bytes-=past.removeFirst().weight;
     }
     boolean undo(){
         if(!canUndo())return false;
