@@ -15,9 +15,10 @@ final class StudioKeys {
         UNDO("Undo","LCONTROL+Z"), REDO("Redo","LCONTROL+Y"), REDO_ALT("Redo alternative","LCONTROL+LSHIFT+Z"),
         GRAPH("Graph","F6"), HIDE("Hide / unhide","H"), SHOW_ALL("Show all","LSHIFT+H"),
         MODEL("Model mode","F1"), PAINT("Paint mode","F2"), ANIMATE("Animate mode","F3"),
-        FIT("Fit viewport","F"), SAVE("Save project","LCONTROL+S"), COPY("Copy cube","LCONTROL+C"),
-        CUT("Cut cube","LCONTROL+X"), PASTE("Paste cube","LCONTROL+V"),
+        FIT("Fit viewport","F"), SAVE("Save project","LCONTROL+S"), COPY("Copy selection","LCONTROL+C"),
+        CUT("Cut selection","LCONTROL+X"), PASTE("Paste selection","LCONTROL+V"),
         DELETE("Delete cube / clip","DELETE"), DUPLICATE("Duplicate cube / clip","LCONTROL+D"),
+        ANIMATION_TOOLS("Animation tools","F4"), DELETE_KEY("Delete animation key","BACK"), MIRROR_KEY("Mirror pasted pose",""), BAKE("Bake channel",""),
         PROJECTS("Projects","LCONTROL+TAB"), NEW_PROJECT("New project","LCONTROL+N"), OPEN_PROJECT("Open project","LCONTROL+O"), SAVE_AS("Save as","LCONTROL+LSHIFT+S"), EXPORT("Export project",""),
         EXIT("Back / cancel","ESCAPE"), REDUCE("Reduce channel",""), REDUCE_ALL("Reduce clip",""),
         EASE("Cycle easing",""), SHORTCUTS("Shortcut settings",""), NEW_CUBE("New cube",""), NEW_BONE("New bone","");

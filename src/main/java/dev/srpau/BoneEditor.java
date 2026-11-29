@@ -78,6 +78,7 @@ final class BoneEditor {
     private int property;
     private static final String[] PROPERTIES={"Position","Rotation","Scale","Dimensions","Offset","UV offset","Inflate","Opacity"};
     private StudioLayers layerStack;
+    private boolean layerStateTouched;
     private boolean layerPanel,sizeDialog,resizeScale;
     private final GuiTextField layerNameField=new GuiTextField(52,font,0,0,110,16);
     private final GuiTextField sizeField=new GuiTextField(53,font,0,0,110,16);
@@ -207,9 +208,8 @@ final class BoneEditor {
     private void seek(int t){finishGizmo(false);clearKey();frame=Math.max(0,Math.min(length(),t));playing=false;preview=false;proposed=null;refreshFields();}
     void tick(){
         if(!playing||clip==null)return;
-        if(frame>=length()){
-            if(clip.loops)frame=0;else{playing=false;refreshFields();}
-        }else frame++;
+        playFraction+=playbackSpeed;
+        while(playFraction>=1&&playing){playFraction-=1;if(frame>=length()){if(clip.loops)frame=0;else{playing=false;refreshFields();}}else frame++;}
         if(playing)refreshFields();
     }
     private void eval(Node n,float time){
@@ -234,7 +234,7 @@ final class BoneEditor {
         if(clip==null)return;
         clearKey();
         if(!playing&&frame>=length())frame=0;
-        playing=!playing;preview=false;proposed=null;refreshFields();
+        playing=!playing;playFraction=0;preview=false;proposed=null;refreshFields();
     }
     private double[] readFields(){
         double[] v=new double[3];
@@ -338,14 +338,7 @@ final class BoneEditor {
         String id=selected.base.identifier;ArrayList<AnimationComponent> before=copyTrack(clip,id);
         try{
             double[] m0=new double[3],m1=new double[3];
-            if(choice==AdvancedCurve.Mode.CATMULL){
-                Integer prev=keys.lower(a),next=keys.higher(b);
-                double[] av=poseAt(a,ch),bv=poseAt(b,ch),pv=prev==null?av:poseAt(prev,ch),nv=next==null?bv:poseAt(next,ch);
-                for(int k=0;k<3;k++){
-                    m0[k]=prev==null?bv[k]-av[k]:(bv[k]-pv[k])*(b-a)/(double)(b-prev);
-                    m1[k]=next==null?bv[k]-av[k]:(nv[k]-av[k])*(b-a)/(double)(next-a);
-                }
-            }
+            if(choice==AdvancedCurve.Mode.CATMULL){m0=tangent(a,b,ch,false);m1=tangent(a,b,ch,true);}
             ArrayList<AnimationComponent> after=ChannelCurves.advanced(before,ch,a,b,choice,handles,m0,m1);
             // Negative scale is not supported by the authoring controls.
             if(ch==2){
@@ -432,6 +425,139 @@ final class BoneEditor {
         AdvancedCurve.Handles h=pendingHandles;graphHandle=-1;pendingHandles=null;
         if(apply&&h!=null)applyEase(AdvancedCurve.Mode.BEZIER,h);
     }
+    private boolean animationTools,dopeSheet,onionSkin;
+    private double playbackSpeed=1,playFraction;
+    private int snapTicks=1,dopeScroll;
+    private double[] copiedKey;
+    private int copiedChannel=-1;
+    private double[] tangent(int a,int b,int ch,boolean end){
+        NavigableSet<Integer> keys=channelKeys(ch);Integer prev=keys.lower(a),next=keys.higher(b);
+        double[] av=poseAt(a,ch),bv=poseAt(b,ch),pv=prev==null?av:poseAt(prev,ch),nv=next==null?bv:poseAt(next,ch);
+        int duration=length();
+        if(clip.loops&&keys.first()==0&&keys.last()==duration&&duration>0){
+            double[] first=poseAt(0,ch),last=poseAt(duration,ch);boolean seamless=true;
+            for(int k=0;k<3;k++)seamless&=Math.abs(first[k]-last[k])<1e-6;
+            if(seamless&&prev==null){Integer q=keys.lower(duration);if(q!=null&&q>0){pv=poseAt(q,ch);prev=q-duration;}}
+            if(seamless&&next==null){Integer q=keys.higher(0);if(q!=null&&q<duration){nv=poseAt(q,ch);next=q+duration;}}
+        }
+        double[] v=new double[3];
+        for(int k=0;k<3;k++)v[k]=end?(next==null?bv[k]-av[k]:(nv[k]-av[k])*(b-a)/(double)(next-a)):(prev==null?bv[k]-av[k]:(bv[k]-pv[k])*(b-a)/(double)(b-prev));
+        return v;
+    }
+    private void refreshCatmull(String id,int ch){
+        if(selected==null||clip==null)return;
+        List<AnimationComponent> track=clip.sets.get(id);if(track==null)return;
+        NavigableSet<Integer> times=KeyframeRetime.keys(track,ch);
+        Integer a=null;
+        for(int b:times){
+            if(a!=null){
+                try{
+                    if(ChannelCurves.advancedMode(track,ch,a,b)==AdvancedCurve.Mode.CATMULL){
+                        ArrayList<AnimationComponent> out=ChannelCurves.advanced(track,ch,a,b,AdvancedCurve.Mode.CATMULL,AdvancedCurve.Handles.defaults(),tangent(a,b,ch,false),tangent(a,b,ch,true));
+                        clip.sets.put(id,out);track=out;
+                    }
+                }catch(IllegalArgumentException ignored){/* Preserve unsupported overlapping native ramps. */}
+            }
+            a=b;
+        }
+    }
+    private void copyKey(){
+        if(selected==null||clip==null)return;copiedChannel=mode;copiedKey=poseAt(graphEnd(),mode);status="Copied "+modeName()+" pose";
+    }
+    private void pasteKey(boolean mirror){
+        if(selected==null||clip==null||copiedKey==null)return;
+        setMode(copiedChannel);proposed=copiedKey.clone();
+        if(mirror){if(mode==0)proposed[0]*=-1;else if(mode==1){proposed[1]*=-1;proposed[2]*=-1;}}
+        preview=true;keyframe();
+    }
+    private void deleteKey(){
+        if(selected==null||clip==null)return;int ch=mode,b=graphEnd();NavigableSet<Integer> keys=channelKeys(ch);
+        if(!keys.contains(b)){status="Select a key";return;}
+        String id=selected.base.identifier;ArrayList<AnimationComponent> before=copyTrack(clip,id);
+        Integer prev=keys.lower(b),next=keys.higher(b);
+        double[] a=prev==null?null:poseAt(prev,ch),z=next==null?null:poseAt(next,ch);
+        try{
+            ArrayList<AnimationComponent> after=ChannelCurves.deleteKey(before,ch,b,a,z);
+            clip.sets.put(id,after);
+            if(prev==null&&next!=null){
+                // Retain the next pose exactly after removing the old first ramp.
+                double[] now=poseAt(next,ch);
+                AnimationComponent offset=new AnimationComponent("Retained first pose",1,next);
+                double[] dest=KeyframeRetime.values(offset,ch,true);
+                for(int k=0;k<3;k++)dest[k]=z[k]-now[k];
+                if(KeyframeRetime.nonzero(dest))after.add(offset);
+            }
+            Collections.sort(after);refreshCatmull(id,ch);
+            recordTrack(clip,selected,id,before,copyTrack(clip,id),b,b,ch);seek(b);dirty=true;status="Key deleted";
+        }catch(IllegalArgumentException ex){status=ex.getMessage();}
+    }
+    private void bakeChannel(){
+        if(selected==null||clip==null)return;int n=length(),ch=mode,at=frame;if(n>1200)return;
+        String id=selected.base.identifier;ArrayList<AnimationComponent> before=copyTrack(clip,id);if(before==null)return;
+        double[][] samples=new double[n+1][];for(int i=0;i<=n;i++)samples[i]=poseAt(i,ch);
+        double[] base=ch==0?selected.base.position:ch==1?selected.base.rotation:selected.base.scale;
+        ArrayList<AnimationComponent> after=ChannelCurves.bake(before,ch,samples,base);
+        restoreTrack(clip,selected,id,after,at,ch);recordTrack(clip,selected,id,before,after,at,at,ch);dirty=true;status="Baked channel at 20 ticks/sec";
+    }
+    private void bakeClip(){
+        if(clip==null)return;int n=length();if(n>1200||(long)(n+1)*bones.size()>120000){status="Bake sample budget exceeded";return;}
+        Map<String,ArrayList<AnimationComponent>> before=new LinkedHashMap<>(),after=new LinkedHashMap<>();
+        for(Node bone:bones){
+            String id=bone.base.identifier;ArrayList<AnimationComponent> old=copyTrack(clip,id);if(old==null)continue;
+            double[][][] s=new double[3][n+1][];
+            for(int t=0;t<=n;t++){eval(bone,t);s[0][t]=bone.pose.position.clone();s[1][t]=bone.pose.rotation.clone();s[2][t]=bone.pose.scale.clone();}
+            ArrayList<AnimationComponent> result=old;
+            for(int ch=0;ch<3;ch++)if(!KeyframeRetime.keys(result,ch).isEmpty())result=ChannelCurves.bake(result,ch,s[ch],ch==0?bone.base.position:ch==1?bone.base.rotation:bone.base.scale);
+            if(result!=old){before.put(id,old);after.put(id,result);}
+        }
+        if(after.isEmpty())return;Animation a=clip;Node bone=selected;int at=frame,ch=mode;
+        restoreBatch(a,after,bone,at,ch);history.record(()->restoreBatch(a,before,bone,at,ch),()->restoreBatch(a,after,bone,at,ch));dirty=true;status="Baked clip at 20 ticks/sec";
+    }
+    private void trimTrailing(){
+        if(clip==null||frame<=0)return;int target=frame;
+        for(List<AnimationComponent> t:clip.sets.values())for(AnimationComponent c:t)if(c.startKey+c.length>target){
+            if(c.hidden||KeyframeRetime.nonzero(c.posChange)||KeyframeRetime.nonzero(c.rotChange)||KeyframeRetime.nonzero(c.scaleChange)||
+                KeyframeRetime.nonzero(c.posOffset)||KeyframeRetime.nonzero(c.rotOffset)||KeyframeRetime.nonzero(c.scaleOffset)||c.opacityChange!=0||c.opacityOffset!=0||
+                c.name==null||!(c.name.equals("Duration")||c.name.equals("End"))){status="Cannot trim through authored keys";return;}
+        }
+        Animation a=clip;Map<String,ArrayList<AnimationComponent>> before=new LinkedHashMap<>(),after=new LinkedHashMap<>();
+        for(Map.Entry<String,ArrayList<AnimationComponent>> e:a.sets.entrySet()){
+            ArrayList<AnimationComponent> old=new ArrayList<>(e.getValue()),n=new ArrayList<>(old);
+            n.removeIf(c->c.startKey+c.length>target);if(n.size()!=old.size()){before.put(e.getKey(),old);after.put(e.getKey(),n);}
+        }
+        if(roots.isEmpty())return;String id=roots.get(0).base.identifier;
+        if(!before.containsKey(id)){ArrayList<AnimationComponent> original=copyTrack(a,id);before.put(id,original==null?new ArrayList<>():original);after.put(id,new ArrayList<>(before.get(id)));}
+        after.get(id).add(new AnimationComponent("Duration",1,target-1));
+        Node bone=selected;int ch=mode;restoreBatch(a,after,bone,target,ch);history.record(()->restoreBatch(a,before,bone,target,ch),()->restoreBatch(a,after,bone,target,ch));dirty=true;
+    }
+    private void drawAnimationTools(int mx,int my){
+        Gui.drawRect(0,0,w,h,BG);text("ANIMATION TOOLS",10,10,ACCENT,w-20);button(w-65,4,60,17,"Done",false,()->animationTools=false);
+        String[] labels={"Duplicate clip","Delete clip","Copy pose","Paste pose","Mirror paste","Delete key","Bake channel","Bake clip","Trim empty end","Dope sheet","Onion skin","Speed "+playbackSpeed+"x","Snap "+snapTicks+"t"};
+        Runnable[] actions={this::duplicate,this::deleteCurrent,this::copyKey,()->pasteKey(false),()->pasteKey(true),this::deleteKey,this::bakeChannel,this::bakeClip,this::trimTrailing,()->dopeSheet=!dopeSheet,()->onionSkin=!onionSkin,()->playbackSpeed=playbackSpeed==.25?.5:playbackSpeed==.5?1:playbackSpeed==1?2:playbackSpeed==2?4:.25,()->snapTicks=snapTicks==1?2:snapTicks==2?5:snapTicks==5?10:1};
+        int columns=Math.max(2,w/105),cw=(w-12)/columns;
+        for(int i=0;i<labels.length;i++)button(6+(i%columns)*cw,30+(i/columns)*20,cw-4,17,labels[i],i==9?dopeSheet:i==10&&onionSkin,actions[i]);
+        int y=35+((labels.length+columns-1)/columns)*20;text("EASING",10,y,ACCENT,w-20);
+        AdvancedCurve.Mode[] modes=AdvancedCurve.Mode.values();
+        for(int i=0;i<modes.length;i++){AdvancedCurve.Mode e=modes[i];button(6+(i%columns)*cw,y+14+(i/columns)*20,cw-4,17,e.name(),false,()->{applyEase(e,AdvancedCurve.Handles.defaults());animationTools=false;});}
+        text(status,8,h-12,MUTED,w-16);boolean l=Mouse.isButtonDown(0);if(l&&!leftDown)for(Control c:controls)if(c.contains(mx,my)){c.action.run();break;}leftDown=l;
+    }
+    private void openAnimationTools(){if(workMode!=WorkMode.ANIMATE)return;finishGizmo(false);playing=false;animationTools=true;}
+    private void drawDopeSheet(){
+        Gui.drawRect(left,bottom,right,h,0xff202229);panelTitle("DOPE SHEET",left,bottom,right-left);
+        button(left+80,bottom+1,45,15,"Tracks",false,()->dopeSheet=false);
+        int tx=timelineX(),topRow=bottom+20,rows=Math.max(1,(h-topRow-13)/14);
+        dopeScroll=Math.max(0,Math.min(dopeScroll,Math.max(0,bones.size()-rows)));timelineTop=topRow;timelineEnd=h-13;
+        for(int i=dopeScroll;i<bones.size()&&i<dopeScroll+rows;i++){
+            Node bone=bones.get(i);int y=topRow+(i-dopeScroll)*14;
+            if(bone==selected)Gui.drawRect(left,y,right,y+13,0xff303a4d);
+            text(boneName(bone),left+4,y+3,FG,tx-left-8);controls.add(new Control(left,y,tx-left,13,()->select(bone)));
+            if(clip==null)continue;Set<Integer> times=new TreeSet<>();List<AnimationComponent> t=clip.sets.get(bone.base.identifier);
+            for(int ch=0;ch<3;ch++)times.addAll(KeyframeRetime.keys(t,ch));
+            for(int tick:times){int x=timeX(tick);if(x<tx+3||x>=right-3)continue;diamond(x,y+6,0xffa8b6d4);
+                controls.add(new Control(x-4,y,9,13,()->{select(bone);seek(tick);dopeSheet=false;}));}
+        }
+        int x=timeX(frame);if(x>=tx&&x<right)Gui.drawRect(x,topRow,x+1,h-13,ACCENT);
+    }
     private void keyframe(){
         if(workMode==WorkMode.MODEL){applyProperty();return;}
         if(workMode!=WorkMode.ANIMATE)return;
@@ -441,7 +567,12 @@ final class BoneEditor {
             eval(selected,frame);double[] current=channel(selected),delta=new double[3];
             boolean changed=false;
             for(int i=0;i<3;i++){delta[i]=desired[i]-current[i];changed|=Math.abs(delta[i])>1e-7;}
-            if(!changed){status="No transform change to key.";return;}
+            if(!changed){
+                String id=selected.base.identifier;ArrayList<AnimationComponent> before=copyTrack(clip,id);
+                if(KeyframeRetime.keys(before,mode).contains(frame)){status="Key already exists";return;}
+                ArrayList<AnimationComponent> track=clip.sets.computeIfAbsent(id,k->new ArrayList<>());track.add(KeyframeRetime.marker(mode,frame));Collections.sort(track);
+                recordTrack(clip,selected,id,before,copyTrack(clip,id),frame,frame,mode);dirty=true;keyTick=frame;keyChannel=mode;status="Pose key added";return;
+            }
             String id=selected.base.identifier;
             ArrayList<AnimationComponent> before=copyTrack(clip,id);
             ArrayList<AnimationComponent> track=clip.sets.computeIfAbsent(id,k->new ArrayList<>());
@@ -462,7 +593,7 @@ final class BoneEditor {
                 double[] reverse=component(out,false);
                 for(int i=0;i<3;i++)reverse[i]=-delta[i];track.add(out);
             }
-            Collections.sort(track);recordTrack(clip,selected,id,before,copyTrack(clip,id),frame,frame,mode);
+            Collections.sort(track);refreshCatmull(id,mode);recordTrack(clip,selected,id,before,copyTrack(clip,id),frame,frame,mode);
             dirty=true;preview=false;proposed=null;refreshFields();
             keyTick=frame;keyChannel=mode;
             status="Keyed "+selected.base.name+" at tick "+frame+".";
@@ -574,7 +705,7 @@ final class BoneEditor {
         ArrayList<AnimationComponent> after=KeyframeRetime.move(before,ch,source,dest);
         clip.sets.put(id,after);
         if(length()<oldLength)after.add(new AnimationComponent("Duration",1,oldLength-1));
-        Collections.sort(after);
+        Collections.sort(after);refreshCatmull(id,ch);
         recordTrack(clip,selected,id,before,copyTrack(clip,id),source,dest,ch);
         dirty=true;mode=ch;seek(dest);
         keyTick=dest;keyChannel=ch;
@@ -815,12 +946,14 @@ final class BoneEditor {
         if(x<0||y<0||x>=im.getWidth()||y>=im.getHeight())return;
         if(paintTool==StudioPaint.Tool.SELECT){selectDrag=true;selectX0=selectX1=x;selectY0=selectY1=y;return;}
         if(paintTool==StudioPaint.Tool.PICK){paintColor=project.bufferedTexture==null?im.getRGB(x,y):project.bufferedTexture.getRGB(x,y);colorField.setText(String.format(Locale.ROOT,"%08X",paintColor));return;}
+        if(!layerStack.active().visible){status="Selected layer is hidden";return;}
         paintBefore=StudioPaint.copy(im,im.getWidth(),im.getHeight());paintDragging=true;paintStartX=paintLastX=x;paintStartY=paintLastY=y;
         if(paintTool==StudioPaint.Tool.FILL){StudioPaint.fill(im,x,y,paintColor);composite();finishPaint();}
         else{StudioPaint.dot(im,x,y,paintColor,brushSize,paintTool==StudioPaint.Tool.ERASER,paintMirror);composite();}
     }
     private void paintTo(int[] uv){
-        if(!paintDragging||uv==null||layerStack==null)return;java.awt.image.BufferedImage im=layerStack.active().image;int x=uv[0],y=uv[1];
+        if(!paintDragging||uv==null||layerStack==null)return;
+        if(uv[0]==paintLastX&&uv[1]==paintLastY&&paintTool!=StudioPaint.Tool.LINE&&paintTool!=StudioPaint.Tool.RECT)return;java.awt.image.BufferedImage im=layerStack.active().image;int x=uv[0],y=uv[1];
         if(paintTool==StudioPaint.Tool.LINE||paintTool==StudioPaint.Tool.RECT){
             im=StudioPaint.copy(paintBefore,paintBefore.getWidth(),paintBefore.getHeight());layerStack.active().image=im;
             if(paintTool==StudioPaint.Tool.LINE)StudioPaint.line(im,paintStartX,paintStartY,x,y,paintColor,brushSize,false,paintMirror);
@@ -839,10 +972,10 @@ final class BoneEditor {
         return new StudioLayers(project.textureWidth,project.textureHeight,project.bufferedTexture);
     }
     private void composite(){
-        if(layerStack!=null)project.bufferedTexture=layerStack.flatten();textureDirty=true;
+        if(layerStack!=null)project.bufferedTexture=layerStack.flatten();textureDirty=true;layerStateTouched=true;
     }
     private void swapLayers(StudioLayers l,java.awt.image.BufferedImage flat){
-        layerStack=l;project.bufferedTexture=l==null?flat:l.flatten();textureDirty=true;
+        layerStack=l;project.bufferedTexture=l==null?flat:l.flatten();textureDirty=true;layerStateTouched=true;
     }
     private void finishPaint(){
         if(!paintDragging)return;paintDragging=false;lastPaintFace=null;
@@ -1077,7 +1210,7 @@ final class BoneEditor {
         if(!dirty)return true;ProjectInfo current=workspace.getOpenProject();
         if(!matchesBaseline(current)){status="Original project changed; reload to avoid overwriting";return false;}
         try{
-            if(project.metadata!=null){String layerData=layerStack==null?null:layerStack.encode();project.metadata.removeIf(s->s.startsWith(StudioLayers.PREFIX));if(layerData!=null)project.metadata.add(layerData);}
+            if(project.metadata!=null&&layerStateTouched){String layerData=layerStack==null?null:layerStack.encode();project.metadata.removeIf(s->s.startsWith(StudioLayers.PREFIX));if(layerData!=null)project.metadata.add(layerData);}
         }catch(java.io.IOException ex){status=ex.getMessage();return false;}
         Tabula.proxy.tickHandlerClient.mainframe.overrideProject(projectId,project.getAsJson(),project.bufferedTexture);
         ProjectInfo updated=workspace.getOpenProject();if(updated!=null&&projectId.equals(updated.identifier)){baselineJson=updated.getAsJson();baselineTexture=textureFingerprint(updated.bufferedTexture);}
@@ -1119,6 +1252,7 @@ final class BoneEditor {
         bottom=Math.max(top+85,h-Math.max(110,h*34/100));
         controls.clear();hits.clear();paintFaces.clear();keyMarkers.clear();gizmo=null;
         if(projectsPanel){drawProjects(mx,my);return;}
+        if(animationTools){drawAnimationTools(mx,my);return;}
         if(layerPanel){drawLayers(mx,my);return;}
         if(sizeDialog){drawSize(mx,my);return;}
         if(textureDialog){drawTextureDialog(mx,my);return;}
@@ -1165,6 +1299,7 @@ final class BoneEditor {
         }
         button(5,keyPanel+135,68,17,"Set key",preview,this::keyframe);
         button(5,keyPanel+155,80,16,"Auto key",autoKey,()->autoKey=!autoKey);
+        if(keyPanel+191<h)button(5,keyPanel+174,103,16,"Clip tools",false,this::openAnimationTools);
         }
         panelTitle("OUTLINER",right,23,w-right);
         text(boneName(selected),right+6,46,FG,w-right-12);
@@ -1198,7 +1333,7 @@ final class BoneEditor {
         button(left+2+slot*3,25,slot,15,modeName(),false,()->setMode((mode+1)%3));
         button(left+2+slot*4,25,slot,15,"Fit",false,this::fit);
         if(workMode==WorkMode.ANIMATE)button(left+2+slot*5,25,slot,15,graph?"View":"Graph",graph,()->{endGraph(false);graph=!graph;});
-        if(workMode==WorkMode.ANIMATE)drawTimeline();else drawPaint();
+        if(workMode==WorkMode.ANIMATE){if(dopeSheet)drawDopeSheet();else drawTimeline();}else drawPaint();
         text(status,5,h-11,MUTED,left-10);
         input(mx,my,timelineTop,timelineX(),timelineWidth());
     }
@@ -1208,7 +1343,7 @@ final class BoneEditor {
     private double maxTimelineStart(){return Math.max(0,length()-visibleTicks());}
     private void clampTimeline(){timelineStart=Math.max(0,Math.min(maxTimelineStart(),timelineStart));}
     private int timeX(double t){return timelineX()+(int)Math.round((t-timelineStart)*timelineWidth()/visibleTicks());}
-    private int timeAt(int x){return (int)Math.round(timelineStart+(x-timelineX())*visibleTicks()/timelineWidth());}
+    private int timeAt(int x){int tick=(int)Math.round(timelineStart+(x-timelineX())*visibleTicks()/timelineWidth());return snapTicks==1?tick:(int)Math.round(tick/(double)snapTicks)*snapTicks;}
     private static boolean changed(double[] a){for(double v:a)if(Math.abs(v)>1e-7)return true;return false;}
     private static boolean hasChannel(AnimationComponent c,int channel){
         return channel==0?changed(c.posChange)||changed(c.posOffset):channel==1?changed(c.rotChange)||changed(c.rotOffset):changed(c.scaleChange)||changed(c.scaleOffset);
@@ -1294,6 +1429,7 @@ final class BoneEditor {
         if(wheel!=0&&gizmoDrag==null&&!dragKey){
             if(workMode!=WorkMode.ANIMATE&&mx>=left&&mx<right&&my>=bottom)atlasZoom=Math.max(.5,Math.min(16,atlasZoom*Math.pow(1.2,wheel/120D)));
             else if(viewport(mx,my))zoom=(float)Math.max(.15,Math.min(8,zoom*Math.pow(1.12,wheel/120D)));
+            else if(workMode==WorkMode.ANIMATE&&dopeSheet&&mx>=left&&mx<right&&my>=timelineTop){dopeScroll-=Integer.signum(wheel)*3;}
             else if(mx>=timelineX()&&mx<right&&my>=timelineTop){
                 double anchor=timelineStart+(mx-timelineX())*visibleTicks()/timelineWidth();
                 if(net.minecraft.client.gui.GuiScreen.isShiftKeyDown())timelineStart-=Integer.signum(wheel)*visibleTicks()*.15;
@@ -1345,7 +1481,7 @@ final class BoneEditor {
                 else{shortcuts.assign(captureShortcut,chord);shortcutMessage="Saved "+captureShortcut.label;captureShortcut=null;}}
             return;
         }
-        if(menuPanel||projectsPanel)return;
+        if(menuPanel||projectsPanel||animationTools)return;
         if(pressed){
             skipShortcutRelease=name.isFocused()||colorField.isFocused();for(GuiTextField f:values)skipShortcutRelease|=f.isFocused();for(GuiTextField f:attachmentFields)skipShortcutRelease|=f.isFocused();
             if(workMode==WorkMode.PAINT&&colorField.isFocused()){if(k==Keyboard.KEY_RETURN){try{paintColor=(int)Long.parseLong(colorField.getText().replace("#",""),16);}catch(RuntimeException ignored){}colorField.setFocused(false);}else colorField.textboxKeyTyped(c,k);return;}
@@ -1367,9 +1503,10 @@ final class BoneEditor {
             case PREV:seek(frame-1);break;case NEXT:seek(frame+1);break;case NUDGE_LEFT:moveKey(keyTick-1);break;case NUDGE_RIGHT:moveKey(keyTick+1);break;
             case UNDO:historyStep(false);break;case REDO:case REDO_ALT:historyStep(true);break;case GRAPH:if(workMode==WorkMode.ANIMATE)graph=!graph;break;
             case HIDE:visibility(selected);break;case SHOW_ALL:showAll();break;case MODEL:switchWork(WorkMode.MODEL);break;case PAINT:switchWork(WorkMode.PAINT);break;case ANIMATE:switchWork(WorkMode.ANIMATE);break;
-            case FIT:fit();break;case SAVE:nativeAction(2);break;case COPY:if(workMode==WorkMode.PAINT)copyPixels();else copyCube();break;case CUT:if(workMode==WorkMode.PAINT){copyPixels();pastePixels(true);}else{copyCube();deleteCube();}break;case PASTE:if(workMode==WorkMode.PAINT)pastePixels(false);else pasteCube(true,true);break;
-            case DELETE:if(workMode==WorkMode.PAINT)pastePixels(true);else deleteCurrent();break;case DUPLICATE:duplicate();break;case REDUCE:reduceChannel();break;case REDUCE_ALL:reduceClip();break;case EASE:cycleEase();break;
+            case FIT:fit();break;case SAVE:nativeAction(2);break;case COPY:if(workMode==WorkMode.PAINT)copyPixels();else if(workMode==WorkMode.ANIMATE)copyKey();else copyCube();break;case CUT:if(workMode==WorkMode.PAINT){copyPixels();pastePixels(true);}else if(workMode==WorkMode.ANIMATE){copyKey();deleteKey();}else{copyCube();deleteCube();}break;case PASTE:if(workMode==WorkMode.PAINT)pastePixels(false);else if(workMode==WorkMode.ANIMATE)pasteKey(false);else pasteCube(true,true);break;
+            case DELETE:if(workMode==WorkMode.PAINT)pastePixels(true);else if(workMode==WorkMode.ANIMATE&&keyTick>=0)deleteKey();else deleteCurrent();break;case DUPLICATE:duplicate();break;case REDUCE:reduceChannel();break;case REDUCE_ALL:reduceClip();break;case EASE:cycleEase();break;
             case SHORTCUTS:openShortcuts();break;case NEW_CUBE:addCube(false);break;case NEW_BONE:addCube(true);break;
+            case ANIMATION_TOOLS:openAnimationTools();break;case DELETE_KEY:deleteKey();break;case MIRROR_KEY:pasteKey(true);break;case BAKE:bakeChannel();break;
             case PROJECTS:openProjects();break;case NEW_PROJECT:nativeAction(0);break;case OPEN_PROJECT:nativeAction(1);break;case SAVE_AS:nativeAction(3);break;case EXPORT:nativeAction(6);break;
         }
     }
@@ -1397,7 +1534,7 @@ final class BoneEditor {
     private static double validScale(double s){return Double.isFinite(s)&&Math.abs(s)>1e-6?s:1;}
     private void renderModel(float partial,int mx,int my){
         if(right<=left||bottom<=top)return;
-        float time=frame+(playing&&frame<length()?Math.max(0,Math.min(1,partial)):0);
+        float time=(float)Math.min(length(),frame+(playing&&frame<length()?playFraction+Math.max(0,Math.min(1,partial))*playbackSpeed:0));
         double size=Math.min(right-left,bottom-top)*.72/extent*zoom;
         double vx=(left+right)/2D,vy=(top+bottom)/2D;
         Mat view=Mat.translate(vx,vy,0).mul(Mat.scale(size,size,size)).mul(Mat.rx(pitch)).mul(Mat.ry(yaw)).mul(Mat.translate(-cx,-cy,-cz)).mul(projectScale());
@@ -1419,6 +1556,11 @@ final class BoneEditor {
             if(textured){GlStateManager.enableTexture2D();GlStateManager.bindTexture(texture);}else GlStateManager.disableTexture2D();
             GlStateManager.enableAlpha();GlStateManager.alphaFunc(GL11.GL_GREATER,.1F);
             GlStateManager.scale(1D/validScale(project.scale[0]),1D/validScale(project.scale[1]),1D/validScale(project.scale[2]));
+            if(workMode==WorkMode.ANIMATE&&onionSkin&&clip!=null){
+                ghostPass=true;GlStateManager.depthMask(false);GlStateManager.disableTexture2D();
+                try{for(int t:new int[]{Math.max(0,frame-2),Math.min(length(),frame+2)})if(t!=frame)for(Node n:roots)renderNode(n,view,null,t,false);}
+                finally{ghostPass=false;GlStateManager.depthMask(true);if(textured){GlStateManager.enableTexture2D();GlStateManager.bindTexture(texture);}}
+            }
             for(Node n:roots)renderNode(n,view,null,time,textured);
         }finally{
             GlStateManager.popMatrix();GlStateManager.disableDepth();GlStateManager.enableTexture2D();
@@ -1606,12 +1748,13 @@ final class BoneEditor {
             text("XYZ".substring(a,a+1),(int)(x+p[0])-2,(int)(y+p[1])-3,c,10);
         }
     }
+    private boolean ghostPass;
     private void renderNode(Node n,Mat parent,Node owner,float time,boolean textured){
         eval(n,time);
-        if(n==selected&&preview&&proposed!=null)System.arraycopy(proposed,0,channel(n),0,3);
+        if(!ghostPass&&n==selected&&preview&&proposed!=null)System.arraycopy(proposed,0,channel(n),0,3);
         CubeInfo p=n.pose;
         Mat local=parent.mul(Mat.local(p));
-        if(n==selected&&!p.hidden&&!locked.contains(n.base.identifier)&&workMode!=WorkMode.PAINT&&(workMode!=WorkMode.MODEL||property<=2))makeGizmo(parent,p);
+        if(!ghostPass&&n==selected&&!p.hidden&&!locked.contains(n.base.identifier)&&workMode!=WorkMode.PAINT&&(workMode!=WorkMode.MODEL||property<=2))makeGizmo(parent,p);
         if(n.bone||workMode!=WorkMode.ANIMATE)owner=n;
         GlStateManager.pushMatrix();
         try{
@@ -1620,9 +1763,9 @@ final class BoneEditor {
             GlStateManager.scale(p.scale[0],p.scale[1],p.scale[2]);
             boolean inSolo=soloId==null||isSoloVisible(n);
             if(!p.hidden&&inSolo&&n.geometry!=null&&p.opacity>0){
-                GlStateManager.color(textured?1F:.75F,textured?1F:.80F,textured?1F:.86F,(float)Math.max(0,Math.min(1,p.opacity/100)));
-                for(ModelBox b:n.geometry.cubeList){b.render(Tessellator.getInstance().getBuffer(),1F);if(workMode==WorkMode.PAINT)collectPaintFaces(b,local);}
-                if(owner!=null){
+                if(ghostPass)GlStateManager.color(.36F,.68F,.97F,.22F);else GlStateManager.color(textured?1F:.75F,textured?1F:.80F,textured?1F:.86F,(float)Math.max(0,Math.min(1,p.opacity/100)));
+                for(ModelBox b:n.geometry.cubeList){b.render(Tessellator.getInstance().getBuffer(),1F);if(!ghostPass&&workMode==WorkMode.PAINT)collectPaintFaces(b,local);}
+                if(!ghostPass&&owner!=null){
                     double[][] corners=new double[8][];
                     double inflate=n.base.mcScale;
                     for(int mask=0;mask<8;mask++)corners[mask]=local.point(
@@ -1632,8 +1775,8 @@ final class BoneEditor {
                     hits.add(new CubeHit(owner,corners));
                 }
             }
-            if(!p.hidden&&textured&&project.metadata.contains(AdventurerBends.MARK))drawElbowSeam(n,time);
-            if(workMode==WorkMode.ANIMATE&&!p.hidden&&n==attachedBone&&attachmentVisible)playerDummy.render(textured);
+            if(!ghostPass&&!p.hidden&&textured&&project.metadata.contains(AdventurerBends.MARK))drawElbowSeam(n,time);
+            if(!ghostPass&&workMode==WorkMode.ANIMATE&&!p.hidden&&n==attachedBone&&attachmentVisible)playerDummy.render(textured);
             if(!p.hidden)for(Node c:n.children)renderNode(c,local,owner,time,textured);
         }finally{GlStateManager.popMatrix();}
     }

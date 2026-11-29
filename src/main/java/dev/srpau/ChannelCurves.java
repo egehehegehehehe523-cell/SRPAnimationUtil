@@ -26,6 +26,7 @@ final class ChannelCurves {
     static boolean canReduce(List<AnimationComponent> track,int ch){
         if(track==null)return false;
         boolean any=false;
+        for(AnimationComponent c:track)if(!c.hidden&&KeyframeRetime.markerTick(c,ch)>=0)return false;
         for(AnimationComponent c:track)if(active(c,ch)){
             any=true;
             // Discrete jumps and pre-existing nonlinear curves need a different fitter.
@@ -117,6 +118,63 @@ final class ChannelCurves {
             System.arraycopy(part.delta,0,v(c,ch,false),0,3);
             c.progressionCoords=part.coords;out.add(c);
         }
+        Collections.sort(out);return out;
+    }
+
+    /** Replace only the selected channel, leaving unrelated transforms and
+     * duration intact. Used by the explicit bake operation, not auto reduce. */
+    static ArrayList<AnimationComponent> bake(List<AnimationComponent> track,int ch,double[][] samples,double[] base){
+        ArrayList<AnimationComponent> out=new ArrayList<>();
+        int end=0;for(AnimationComponent c:track){
+            end=Math.max(end,c.startKey+c.length);
+            if(!c.hidden&&KeyframeRetime.markerTick(c,ch)>=0)continue;
+            if(active(c,ch))keepOther(out,c,ch);else out.add(c);
+        }
+        AnimationComponent start=new AnimationComponent("Baked start",1,0);
+        for(int i=0;i<3;i++)v(start,ch,true)[i]=samples[0][i]-base[i];
+        if(nz(v(start,ch,true)))out.add(start);
+        for(int t=1;t<samples.length;t++){
+            AnimationComponent c=new AnimationComponent("Baked "+t,1,t-1);
+            for(int i=0;i<3;i++)v(c,ch,false)[i]=samples[t][i]-samples[t-1][i];
+            if(nz(v(c,ch,false)))out.add(c);
+        }
+        int newEnd=0;for(AnimationComponent c:out)newEnd=Math.max(newEnd,c.startKey+c.length);
+        if(newEnd<end)out.add(new AnimationComponent("Duration",1,end-1));
+        Collections.sort(out);return out;
+    }
+    static ArrayList<AnimationComponent> deleteKey(List<AnimationComponent> track,int ch,int tick,double[] beforePose,double[] afterPose){
+        NavigableSet<Integer> keys=KeyframeRetime.keys(track,ch);
+        if(!keys.contains(tick))throw new IllegalArgumentException("Select a key");
+        Integer prev=keys.lower(tick),next=keys.higher(tick);
+        ArrayList<AnimationComponent> out=new ArrayList<>();
+        int left=prev==null?tick:prev,right=next==null?tick:next;
+        int end=0;double[] nextOffset=new double[3];
+        for(AnimationComponent c:track){
+            end=Math.max(end,c.startKey+c.length);
+            if(!c.hidden&&KeyframeRetime.markerTick(c,ch)==tick)continue;
+            if(!active(c,ch)){out.add(c);continue;}
+            boolean ramp=nz(v(c,ch,false)),offset=nz(v(c,ch,true));
+            int a=c.startKey,b=a+c.length;
+            boolean overlaps=ramp&&a<right&&b>left;
+            if(overlaps&&(a<left||b>right))throw new IllegalArgumentException("Overlapping curves: reduce or bake first");
+            boolean removeRamp=overlaps,removeOffset=offset&&a==tick;
+            if(!removeRamp&&!removeOffset){
+                if(offset&&next!=null&&a==next)for(int k=0;k<3;k++)nextOffset[k]+=v(c,ch,true)[k];
+                out.add(c);continue;
+            }
+            // Preserve every other channel and any offset at the retained start.
+            AnimationComponent keep=copy(c);
+            if(removeRamp)Arrays.fill(v(keep,ch,false),0);
+            if(removeOffset)Arrays.fill(v(keep,ch,true),0);
+            if(other(keep,ch)||nz(v(keep,ch,false))||nz(v(keep,ch,true)))out.add(keep);
+        }
+        if(prev!=null&&next!=null){
+            AnimationComponent ramp=new AnimationComponent("Joined linear keys",next-prev,prev);
+            for(int k=0;k<3;k++)v(ramp,ch,false)[k]=afterPose[k]-beforePose[k]-nextOffset[k];
+            if(nz(v(ramp,ch,false)))out.add(ramp);else{out.add(KeyframeRetime.marker(ch,prev));out.add(KeyframeRetime.marker(ch,next));}
+        }
+        int newEnd=0;for(AnimationComponent c:out)newEnd=Math.max(newEnd,c.startKey+c.length);
+        if(newEnd<end)out.add(new AnimationComponent("Duration",1,end-1));
         Collections.sort(out);return out;
     }
 }

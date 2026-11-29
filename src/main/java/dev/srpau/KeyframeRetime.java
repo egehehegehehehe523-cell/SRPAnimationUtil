@@ -11,6 +11,12 @@ import java.util.*;
 final class KeyframeRetime {
     private static final Gson GSON=new Gson();
     private KeyframeRetime(){}
+    private static final String MARKER="SRPAU key|";
+    static AnimationComponent marker(int ch,int tick){return new AnimationComponent(MARKER+ch+"|"+tick,1,Math.max(0,tick-1));}
+    static int markerTick(AnimationComponent c,int ch){
+        if(c.name==null||!c.name.startsWith(MARKER+ch+"|"))return -1;
+        try{return Integer.parseInt(c.name.substring((MARKER+ch+"|").length()));}catch(RuntimeException ex){return -1;}
+    }
     static double[] values(AnimationComponent c,int ch,boolean offset){
         if(ch==0)return offset?c.posOffset:c.posChange;
         if(ch==1)return offset?c.rotOffset:c.rotChange;
@@ -22,6 +28,7 @@ final class KeyframeRetime {
         if(track==null)return keys;
         for(AnimationComponent c:track){
             if(c.hidden||c.length<=0)continue;
+            int mark=markerTick(c,ch);if(mark>=0){keys.add(mark);continue;}
             boolean ramp=nonzero(values(c,ch,false)),offset=nonzero(values(c,ch,true));
             if(ramp||offset)keys.add(c.startKey);
             if(ramp)keys.add(c.startKey+c.length);
@@ -36,6 +43,7 @@ final class KeyframeRetime {
     static ArrayList<AnimationComponent> move(List<AnimationComponent> track,int ch,int source,int dest){
         ArrayList<AnimationComponent> result=new ArrayList<>();
         for(AnimationComponent c:track){
+            if(!c.hidden&&markerTick(c,ch)==source){result.add(marker(ch,dest));continue;}
             boolean ramp=nonzero(values(c,ch,false)),offset=nonzero(values(c,ch,true));
             int start=c.startKey,end=start+c.length;
             if(c.hidden||c.length<=0||(!ramp&&!offset)||(start!=source&&(!ramp||end!=source))){
