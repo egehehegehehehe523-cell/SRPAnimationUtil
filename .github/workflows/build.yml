@@ -48,6 +48,7 @@ jobs:
       - run: JAVA_HOME="$JAVA_HOME_17_X64" gradle --no-daemon build
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 7
           name: SRPAnimationUtil-1.12.2
           path: build/libs/*.jar
           if-no-files-found: error
